@@ -41,6 +41,35 @@ El script instala Docker si falta y te pide el dominio, la contraseña para entr
 **Ver registros**: `docker compose logs -f app`
 **Respaldo de datos**: `docker compose cp app:/data ./respaldo-$(date +%F)`
 
+## 🍎 Usar un Mac Mini como servidor
+
+El Mac queda encendido 24/7 corriendo la app. **Tailscale Funnel** la publica en internet con HTTPS (`https://mac-mini.xxxx.ts.net`) **sin abrir puertos del router ni comprar dominio**, y funciona aunque tu internet no tenga IP fija.
+
+**Preparar el Mac (una vez):**
+1. Conéctalo **por cable de red** y a la corriente (ideal: una UPS pequeña).
+2. Ajustes del Sistema → **Usuarios y grupos**: activa "Iniciar sesión automáticamente" con tu usuario (opcional pero recomendado).
+3. **FileVault**: si está activado, tras un corte de luz el Mac se queda esperando tu contraseña y la app no vuelve sola. Para un servidor, desactívalo en Ajustes → Privacidad y seguridad → FileVault (o acepta que tendrás que ir a escribir la clave).
+4. Ajustes → General → **Compartir**: activa "Sesión remota" (SSH) si quieres administrarlo desde otro computador.
+5. Crea la contraseña de aplicación de Google para ignacio@legadocondor.cl (ver sección de servidor).
+
+**Instalar** (en Terminal del Mac, sin `sudo`):
+```bash
+cd ~
+git clone -b claude/supplier-quotation-app-x4olrk https://github.com/icontrericontrer/Bot.git cotizador
+cd cotizador
+./deploy/mac/instalar-mac.sh
+```
+(La primera vez que uses `git`, macOS ofrecerá instalar las "herramientas de línea de comandos": acepta.)
+
+El script instala Node y Tailscale, te pide las claves, prueba el correo, deja la app como servicio que arranca sola con el Mac, desactiva el reposo, activa el reinicio tras un corte de luz y al final te muestra la dirección pública.
+
+**Mantenimiento:**
+- Actualizar: `cd ~/cotizador && git pull && sudo launchctl kickstart -k system/cl.legadocondor.cotizador`
+- Ver registros: `tail -f ~/cotizador/logs/app.log`
+- Dirección pública: `sudo tailscale funnel status`
+- Respaldo: la base de datos está en `~/cotizador/data/` (Time Machine la respalda).
+- Usar tu propio dominio (ej. `cotizaciones.legadocondor.cl`): se hace con Cloudflare Tunnel en vez de Tailscale, pero requiere que el DNS del dominio esté en Cloudflare.
+
 ## Ejecutar en local
 
 Requiere Node.js 22.13 o superior.

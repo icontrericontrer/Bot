@@ -376,8 +376,10 @@ app.use('/api', (req, res) => res.status(404).json({ error: 'Ruta no encontrada'
 
 const PORT = Number(process.env.PORT || 3000);
 if (require.main === module) {
-  app.listen(PORT, () => {
-    console.log(`Cotizador escuchando en http://localhost:${PORT}`);
+  // HOST=127.0.0.1 => only reachable through the tunnel/proxy on the same machine
+  const HOST = process.env.HOST || '0.0.0.0';
+  app.listen(PORT, HOST, () => {
+    console.log(`Cotizador escuchando en http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
     if (!msg.emailConfigured()) console.log('⚠  SMTP no configurado: los correos se registrarán como "simulado".');
     if (!process.env.APP_PASSWORD) console.log('⚠  APP_PASSWORD vacío: la app no pide contraseña.');
   });
