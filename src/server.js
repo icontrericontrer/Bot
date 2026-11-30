@@ -1,0 +1,386 @@
+const path = require('node:path');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+
+// Minimal .env loader (no dependency)
+const envFile = path.join(__dirname, '..', '.env');
+if (fs.existsSync(envFile)) {
+  for (const line of fs.readFileSync(envFile, 'utf8').split(/\r?\n/)) {
+    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
+    if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
+  }
+}
+
+const express = require('express');
+const { db, tx } = require('./db');
+const msg = require('./messaging');
+
+const app = express();
+app.use(express.json({ limit: '1mb' }));
+
+// ---------- auth (HTTP Basic, only if APP_PASSWORD is set) ----------
+app.use((req, res, next) => {
+  const pass = process.env.APP_PASSWORD;
+  if (!pass) return next();
+  const header = req.headers.authorization || '';
+  const [, b64] = header.split(' ');
+  const given = b64 ? Buffer.from(b64, 'base64').toString().split(':').slice(1).join(':') : '';
+  const a = crypto.createHash('sha256').update(given).digest();
+  const b = crypto.createHash('sha256').update(pass).digest();
+  if (crypto.timingSafeEqual(a, b)) return next();
+  res.set('WWW-Authenticate', 'Basic realm="Cotizador", charset="UTF-8"');
+  res.status(401).send('Acceso restringido');
+});
+
+app.use(express.static(path.join(__dirname, '..', 'public')));
+
+// ---------- helpers ----------
+const parseSupplier = (s) => s && { ...s, equipment_types: JSON.parse(s.equipment_types || '[]'), active: !!s.active };
+const parseQuote = (q) =>
+  q && {
+    ...q,
+    items: JSON.parse(q.items || '[]'),
+    logistics_delivery: !!q.logistics_delivery,
+    logistics_pickup: !!q.logistics_pickup,
+  };
+
+const getSupplier = (id) => parseSupplier(db.prepare('SELECT * FROM suppliers WHERE id = ?').get(id));
+
+function getQuote(id) {
+  const q = parseQuote(db.prepare('SELECT * FROM quotes WHERE id = ?').get(id));
+  if (!q) return null;
+  q.suppliers = db
+    .prepare(
+      `SELECT qs.*, s.company, s.contact, s.email, s.phone, s.whatsapp, s.equipment_types
+       FROM quote_suppliers qs JOIN suppliers s ON s.id = qs.supplier_id
+       WHERE qs.quote_id = ? ORDER BY s.company`
+    )
+    .all(id)
+    .map((r) => ({ ...r, equipment_types: JSON.parse(r.equipment_types || '[]') }));
+  q.messages = db
+    .prepare('SELECT * FROM messages WHERE quote_id = ? ORDER BY id DESC')
+    .all(id);
+  return q;
+}
+
+function asyncH(fn) {
+  return (req, res) =>
+    Promise.resolve(fn(req, res)).catch((e) => {
+      if (!e.status) console.error(e);
+      res.status(e.status || 500).json({ error: e.message });
+    });
+}
+function bad(message, status = 400) {
+  const e = new Error(message);
+  e.status = status;
+  return e;
+}
+
+/** Send a message of `kind` to one supplier through the chosen channels, logging each attempt. */
+async function notify(quote, supplier, kind, channels = { email: true, whatsapp: true }) {
+  const qs = quote.suppliers?.find((s) => s.supplier_id === supplier.id);
+  const tpl = msg.TEMPLATES[kind](quote, supplier, qs);
+  const log = db.prepare(
+    'INSERT INTO messages (quote_id, supplier_id, channel, kind, recipient, subject, status, error) VALUES (?,?,?,?,?,?,?,?)'
+  );
+  const results = {};
+  if (channels.email) {
+    const r = await msg.sendEmail(supplier.email, tpl);
+    log.run(quote.id, supplier.id, 'email', kind, supplier.email || '', tpl.subject, r.status, r.error || null);
+    results.email = r;
+  }
+  if (channels.whatsapp) {
+    const phone = supplier.whatsapp || supplier.phone;
+    const r = await msg.sendWhatsapp(phone, tpl.text);
+    log.run(quote.id, supplier.id, 'whatsapp', kind, phone || '', tpl.subject, r.status, r.error || null);
+    results.whatsapp = r;
+  }
+  return results;
+}
+
+// ---------- config ----------
+app.get('/api/config', (req, res) => {
+  res.json({
+    company: process.env.COMPANY_NAME || 'Cotizador',
+    emailConfigured: msg.emailConfigured(),
+    whatsappConfigured: msg.whatsappConfigured(),
+  });
+});
+
+// ---------- equipment types ----------
+app.get('/api/equipment-types', (req, res) => {
+  const base = db.prepare('SELECT name FROM equipment_types').all().map((r) => r.name);
+  const fromSuppliers = db.prepare('SELECT equipment_types FROM suppliers WHERE active = 1').all().flatMap((r) => JSON.parse(r.equipment_types));
+  const map = new Map();
+  for (const t of [...base, ...fromSuppliers]) if (t && !map.has(t.toLowerCase())) map.set(t.toLowerCase(), t);
+  res.json([...map.values()].sort((a, b) => a.localeCompare(b, 'es')));
+});
+app.post('/api/equipment-types', (req, res) => {
+  const name = String(req.body?.name || '').trim();
+  if (!name) return res.status(400).json({ error: 'Nombre requerido' });
+  db.prepare('INSERT OR IGNORE INTO equipment_types (name) VALUES (?)').run(name);
+  res.json({ ok: true });
+});
+app.delete('/api/equipment-types/:name', (req, res) => {
+  db.prepare('DELETE FROM equipment_types WHERE name = ?').run(req.params.name);
+  res.json({ ok: true });
+});
+
+// ---------- suppliers ----------
+function supplierPayload(b) {
+  const company = String(b.company || '').trim();
+  if (!company) throw bad('El nombre del proveedor es obligatorio');
+  const types = Array.isArray(b.equipment_types) ? b.equipment_types.map((t) => String(t).trim()).filter(Boolean) : [];
+  return {
+    company,
+    contact: String(b.contact || '').trim(),
+    email: String(b.email || '').trim(),
+    phone: String(b.phone || '').trim(),
+    whatsapp: String(b.whatsapp || '').trim(),
+    equipment_types: JSON.stringify([...new Set(types)]),
+    active: b.active === false ? 0 : 1,
+  };
+}
+
+app.get('/api/suppliers', (req, res) => {
+  const all = req.query.all === '1';
+  const rows = db.prepare(`SELECT * FROM suppliers ${all ? '' : 'WHERE active = 1'} ORDER BY company`).all().map(parseSupplier);
+  const type = req.query.type ? String(req.query.type).toLowerCase() : null;
+  res.json(type ? rows.filter((s) => s.equipment_types.some((t) => t.toLowerCase() === type)) : rows);
+});
+
+app.post('/api/suppliers', asyncH((req, res) => {
+  const p = supplierPayload(req.body || {});
+  const r = db
+    .prepare('INSERT INTO suppliers (company, contact, email, phone, whatsapp, equipment_types, active) VALUES (?,?,?,?,?,?,?)')
+    .run(p.company, p.contact, p.email, p.phone, p.whatsapp, p.equipment_types, p.active);
+  res.status(201).json(getSupplier(r.lastInsertRowid));
+}));
+
+app.put('/api/suppliers/:id', asyncH((req, res) => {
+  if (!getSupplier(req.params.id)) throw bad('Proveedor no encontrado', 404);
+  const p = supplierPayload(req.body || {});
+  db.prepare('UPDATE suppliers SET company=?, contact=?, email=?, phone=?, whatsapp=?, equipment_types=?, active=? WHERE id=?')
+    .run(p.company, p.contact, p.email, p.phone, p.whatsapp, p.equipment_types, p.active, req.params.id);
+  res.json(getSupplier(req.params.id));
+}));
+
+app.delete('/api/suppliers/:id', asyncH((req, res) => {
+  const used = db.prepare('SELECT COUNT(*) AS n FROM quote_suppliers WHERE supplier_id = ?').get(req.params.id).n;
+  if (used) {
+    // Keep history intact: deactivate instead of deleting.
+    db.prepare('UPDATE suppliers SET active = 0 WHERE id = ?').run(req.params.id);
+    return res.json({ ok: true, deactivated: true });
+  }
+  db.prepare('DELETE FROM suppliers WHERE id = ?').run(req.params.id);
+  res.json({ ok: true, deleted: true });
+}));
+
+// ---------- quotes ----------
+app.get('/api/quotes', (req, res) => {
+  const where = [];
+  const params = [];
+  if (req.query.status) {
+    where.push('q.status = ?');
+    params.push(String(req.query.status));
+  }
+  const rows = db
+    .prepare(
+      `SELECT q.*, s.company AS awarded_company,
+        (SELECT COUNT(*) FROM quote_suppliers WHERE quote_id = q.id) AS sent_count,
+        (SELECT COUNT(*) FROM quote_suppliers WHERE quote_id = q.id AND status IN ('respondida','ganadora','no_seleccionada') AND responded_at IS NOT NULL) AS responded_count
+       FROM quotes q LEFT JOIN suppliers s ON s.id = q.awarded_supplier_id
+       ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+       ORDER BY q.id DESC`
+    )
+    .all(...params)
+    .map(parseQuote);
+  res.json(rows);
+});
+
+app.get('/api/quotes/:id', (req, res) => {
+  const q = getQuote(req.params.id);
+  if (!q) return res.status(404).json({ error: 'Cotización no encontrada' });
+  res.json(q);
+});
+
+app.post('/api/quotes', asyncH(async (req, res) => {
+  const b = req.body || {};
+  const items = (Array.isArray(b.items) ? b.items : [])
+    .map((i) => ({ type: String(i.type || '').trim(), model: String(i.model || '').trim(), quantity: Number(i.quantity) || 1 }))
+    .filter((i) => i.type);
+  if (!items.length) throw bad('Agrega al menos un equipo con su tipo');
+  const supplierIds = [...new Set((b.supplier_ids || []).map(Number).filter(Boolean))];
+  if (!supplierIds.length) throw bad('Selecciona al menos un proveedor');
+  const suppliers = supplierIds.map(getSupplier).filter(Boolean);
+  if (suppliers.length !== supplierIds.length) throw bad('Algún proveedor no existe');
+
+  const id = tx(() => {
+    const r = db
+      .prepare(
+        `INSERT INTO quotes (event_name, address, needed_date, entry_at, exit_at, logistics_delivery, delivery_at,
+          logistics_pickup, pickup_at, notes, items) VALUES (?,?,?,?,?,?,?,?,?,?,?)`
+      )
+      .run(
+        String(b.event_name || ''), String(b.address || ''), b.needed_date || null, b.entry_at || null, b.exit_at || null,
+        b.logistics_delivery ? 1 : 0, b.logistics_delivery ? b.delivery_at || null : null,
+        b.logistics_pickup ? 1 : 0, b.logistics_pickup ? b.pickup_at || null : null,
+        String(b.notes || ''), JSON.stringify(items)
+      );
+    const qid = Number(r.lastInsertRowid);
+    db.prepare('UPDATE quotes SET code = ? WHERE id = ?').run('COT-' + String(qid).padStart(4, '0'), qid);
+    const ins = db.prepare('INSERT INTO quote_suppliers (quote_id, supplier_id) VALUES (?, ?)');
+    for (const s of suppliers) ins.run(qid, s.id);
+    return qid;
+  });
+
+  const quote = getQuote(id);
+  const channels = { email: b.send_email !== false, whatsapp: b.send_whatsapp !== false };
+  const results = [];
+  for (const s of suppliers) results.push({ supplier_id: s.id, company: s.company, ...(await notify(quote, s, 'solicitud', channels)) });
+  res.status(201).json({ quote: getQuote(id), results });
+}));
+
+/** Register a supplier's response (price/notes) */
+app.put('/api/quotes/:id/suppliers/:sid', asyncH((req, res) => {
+  const q = getQuote(req.params.id);
+  if (!q) throw bad('Cotización no encontrada', 404);
+  const row = q.suppliers.find((s) => s.supplier_id === Number(req.params.sid));
+  if (!row) throw bad('Proveedor no asociado a esta cotización', 404);
+  const { price = '', response_notes = '', responded = true } = req.body || {};
+  db.prepare(
+    `UPDATE quote_suppliers SET price = ?, response_notes = ?, responded_at = ?,
+      status = CASE WHEN status IN ('enviada','respondida') THEN ? ELSE status END
+     WHERE quote_id = ? AND supplier_id = ?`
+  ).run(String(price), String(response_notes), responded ? new Date().toISOString() : null,
+    responded ? 'respondida' : 'enviada', q.id, row.supplier_id);
+  res.json(getQuote(q.id));
+}));
+
+/** Award the quote to a supplier: approval email to the winner, thank-you email to the others. */
+app.post('/api/quotes/:id/award', asyncH(async (req, res) => {
+  const q = getQuote(req.params.id);
+  if (!q) throw bad('Cotización no encontrada', 404);
+  if (q.status !== 'en_espera') throw bad('Esta cotización ya está cerrada');
+  const winnerId = Number(req.body?.supplier_id);
+  if (!q.suppliers.some((s) => s.supplier_id === winnerId)) throw bad('El proveedor elegido no está en esta cotización');
+  const notifyOthers = req.body?.notify_others !== false;
+  const channels = { email: req.body?.send_email !== false, whatsapp: req.body?.send_whatsapp !== false };
+
+  tx(() => {
+    db.prepare("UPDATE quotes SET status='adjudicada', awarded_supplier_id=?, closed_at=datetime('now') WHERE id=?").run(winnerId, q.id);
+    db.prepare("UPDATE quote_suppliers SET status = CASE WHEN supplier_id = ? THEN 'ganadora' ELSE 'no_seleccionada' END WHERE quote_id = ?").run(winnerId, q.id);
+  });
+
+  const updated = getQuote(q.id);
+  const results = [];
+  for (const row of updated.suppliers) {
+    const s = getSupplier(row.supplier_id);
+    if (row.supplier_id === winnerId) results.push({ company: s.company, kind: 'aprobacion', ...(await notify(updated, s, 'aprobacion', channels)) });
+    else if (notifyOthers) results.push({ company: s.company, kind: 'rechazo', ...(await notify(updated, s, 'rechazo', channels)) });
+  }
+  res.json({ quote: getQuote(q.id), results });
+}));
+
+app.post('/api/quotes/:id/cancel', asyncH(async (req, res) => {
+  const q = getQuote(req.params.id);
+  if (!q) throw bad('Cotización no encontrada', 404);
+  if (q.status !== 'en_espera') throw bad('Esta cotización ya está cerrada');
+  tx(() => {
+    db.prepare("UPDATE quotes SET status='cancelada', closed_at=datetime('now') WHERE id=?").run(q.id);
+    db.prepare("UPDATE quote_suppliers SET status='no_seleccionada' WHERE quote_id=?").run(q.id);
+  });
+  const results = [];
+  if (req.body?.notify !== false) {
+    const updated = getQuote(q.id);
+    for (const row of updated.suppliers) {
+      const s = getSupplier(row.supplier_id);
+      results.push({ company: s.company, ...(await notify(updated, s, 'cancelacion', { email: true, whatsapp: false })) });
+    }
+  }
+  res.json({ quote: getQuote(q.id), results });
+}));
+
+/** Resend the request (reminder) to one or all suppliers. */
+app.post('/api/quotes/:id/resend', asyncH(async (req, res) => {
+  const q = getQuote(req.params.id);
+  if (!q) throw bad('Cotización no encontrada', 404);
+  const ids = req.body?.supplier_id ? [Number(req.body.supplier_id)] : q.suppliers.map((s) => s.supplier_id);
+  const results = [];
+  for (const sid of ids) {
+    const s = getSupplier(sid);
+    if (s) results.push({ company: s.company, ...(await notify(q, s, 'solicitud', { email: true, whatsapp: req.body?.send_whatsapp !== false })) });
+  }
+  res.json({ quote: getQuote(q.id), results });
+}));
+
+/** Text to send by hand via wa.me while WhatsApp Business isn't connected. */
+app.get('/api/quotes/:id/whatsapp/:sid', (req, res) => {
+  const q = getQuote(req.params.id);
+  const s = getSupplier(req.params.sid);
+  if (!q || !s) return res.status(404).json({ error: 'No encontrado' });
+  const kind = msg.TEMPLATES[req.query.kind] ? req.query.kind : 'solicitud';
+  const qs = q.suppliers.find((r) => r.supplier_id === s.id);
+  const { text } = msg.TEMPLATES[kind](q, s, qs);
+  const phone = msg.normalizePhone(s.whatsapp || s.phone);
+  res.json({ text, phone, url: phone ? `https://wa.me/${phone}?text=${encodeURIComponent(text)}` : null });
+});
+
+app.delete('/api/quotes/:id', (req, res) => {
+  db.prepare('DELETE FROM quotes WHERE id = ?').run(req.params.id);
+  res.json({ ok: true });
+});
+
+// ---------- stats (panel / funnel) ----------
+app.get('/api/stats', (req, res) => {
+  const one = (sql, ...p) => db.prepare(sql).get(...p).n;
+  const total = one('SELECT COUNT(*) AS n FROM quotes');
+  const waiting = one("SELECT COUNT(*) AS n FROM quotes WHERE status='en_espera'");
+  const waitingWithResponse = one(
+    "SELECT COUNT(*) AS n FROM quotes q WHERE status='en_espera' AND EXISTS (SELECT 1 FROM quote_suppliers WHERE quote_id=q.id AND responded_at IS NOT NULL)"
+  );
+  const withResponse = one('SELECT COUNT(DISTINCT quote_id) AS n FROM quote_suppliers WHERE responded_at IS NOT NULL OR status = \'ganadora\'');
+  const awarded = one("SELECT COUNT(*) AS n FROM quotes WHERE status='adjudicada'");
+  const cancelled = one("SELECT COUNT(*) AS n FROM quotes WHERE status='cancelada'");
+  const requestsSent = one('SELECT COUNT(*) AS n FROM quote_suppliers');
+
+  const bySupplier = db
+    .prepare(
+      `SELECT s.id, s.company, s.active,
+         COUNT(qs.quote_id) AS invited,
+         SUM(CASE WHEN qs.responded_at IS NOT NULL OR qs.status='ganadora' THEN 1 ELSE 0 END) AS responded,
+         SUM(CASE WHEN qs.status='ganadora' THEN 1 ELSE 0 END) AS won,
+         SUM(CASE WHEN qs.status='no_seleccionada' THEN 1 ELSE 0 END) AS lost
+       FROM suppliers s LEFT JOIN quote_suppliers qs ON qs.supplier_id = s.id
+       GROUP BY s.id HAVING invited > 0 ORDER BY won DESC, invited DESC`
+    )
+    .all();
+
+  const byMonth = db
+    .prepare(
+      `SELECT substr(created_at,1,7) AS month, COUNT(*) AS total,
+         SUM(status='adjudicada') AS awarded, SUM(status='cancelada') AS cancelled, SUM(status='en_espera') AS waiting
+       FROM quotes GROUP BY month ORDER BY month DESC LIMIT 12`
+    )
+    .all();
+
+  res.json({
+    funnel: { total, withResponse, awarded, cancelled, waiting, waitingWithResponse, waitingNoResponse: waiting - waitingWithResponse },
+    requestsSent,
+    bySupplier,
+    byMonth,
+  });
+});
+
+app.use('/api', (req, res) => res.status(404).json({ error: 'Ruta no encontrada' }));
+
+const PORT = Number(process.env.PORT || 3000);
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`Cotizador escuchando en http://localhost:${PORT}`);
+    if (!msg.emailConfigured()) console.log('⚠  SMTP no configurado: los correos se registrarán como "simulado".');
+    if (!process.env.APP_PASSWORD) console.log('⚠  APP_PASSWORD vacío: la app no pide contraseña.');
+  });
+}
+
+module.exports = app;

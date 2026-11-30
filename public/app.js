@@ -1,0 +1,834 @@
+/* Cotizador – single page app (vanilla JS). Routes: #/ #/nueva #/proveedores #/panel #/status #/cotizacion/:id */
+(function () {
+  'use strict';
+
+  // ---------- utils ----------
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const view = $('#view');
+
+  async function api(path, opts = {}) {
+    const r = await fetch('api' + path, {
+      method: opts.method || 'GET',
+      headers: opts.body ? { 'Content-Type': 'application/json' } : {},
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+      credentials: 'same-origin',
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || 'Error ' + r.status);
+    return data;
+  }
+
+  let toastTimer;
+  function toast(text, isErr = false) {
+    const t = $('#toast');
+    t.textContent = text;
+    t.className = 'toast' + (isErr ? ' err' : '');
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (t.hidden = true), 3500);
+  }
+
+  function openSheet(html, onMount) {
+    const s = $('#sheet');
+    s.innerHTML = html;
+    s.hidden = false;
+    $('#sheetBackdrop').hidden = false;
+    document.body.style.overflow = 'hidden';
+    onMount && onMount(s);
+  }
+  function closeSheet() {
+    $('#sheet').hidden = true;
+    $('#sheetBackdrop').hidden = true;
+    document.body.style.overflow = '';
+  }
+  $('#sheetBackdrop').addEventListener('click', closeSheet);
+
+  const pad = (n) => String(n).padStart(2, '0');
+  function fmtDate(v, withTime = true) {
+    if (!v) return '—';
+    const hasTime = v.includes('T') || v.includes(' ');
+    const d = new Date(hasTime ? v.replace(' ', 'T') + (v.length === 19 && v.includes(' ') ? 'Z' : '') : v + 'T00:00');
+    if (isNaN(d)) return v;
+    let s = d.toLocaleDateString('es', { weekday: 'short', day: 'numeric', month: 'short', year: d.getFullYear() !== new Date().getFullYear() ? 'numeric' : undefined });
+    if (hasTime && withTime) s += ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+    return s;
+  }
+  const STATUS_LABEL = {
+    en_espera: 'En espera', adjudicada: 'Adjudicada', cancelada: 'Cancelada',
+    enviada: 'Enviada', respondida: 'Respondió', ganadora: 'Ganadora', no_seleccionada: 'No seleccionada',
+    enviado: 'Enviado', simulado: 'No enviado (sin configurar)', error: 'Error', omitido: 'Omitido',
+  };
+  const badge = (st) => `<span class="status st-${esc(st)}">${esc(STATUS_LABEL[st] || st)}</span>`;
+  const itemsSummary = (items) => items.map((i) => `${i.quantity}× ${i.type}${i.model ? ' ' + i.model : ''}`).join(', ');
+
+  let config = { emailConfigured: false, whatsappConfigured: false, company: 'Cotizador' };
+
+  // ---------- voice on a single field ----------
+  let activeMic = null;
+  function micButton(target) {
+    return `<button type="button" class="mic" data-mic="${target}" aria-label="Dictar">🎤</button>`;
+  }
+  function bindMics(root) {
+    $$('[data-mic]', root).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const input = $('#' + btn.dataset.mic, root) || $('#' + btn.dataset.mic);
+        if (activeMic) {
+          activeMic.session.stop();
+          const same = activeMic.btn === btn;
+          activeMic = null;
+          if (same) return;
+        }
+        const base = input.value && input.type !== 'number' ? input.value + ' ' : '';
+        btn.classList.add('on');
+        const session = Voice.listen({
+          onText(final, interim) {
+            const txt = (final + ' ' + interim).trim();
+            if (input.type === 'number') {
+              const n = Voice.parseNumber(txt);
+              if (n != null) input.value = n;
+            } else input.value = base + txt;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+          },
+          onEnd() { btn.classList.remove('on'); activeMic = null; },
+          onError(e) { btn.classList.remove('on'); activeMic = null; toast(e.message, true); },
+        });
+        activeMic = { session, btn };
+      });
+    });
+  }
+
+  // ================= HOME =================
+  async function renderHome() {
+    setHeader(config.company || 'Cotizador', false);
+    view.innerHTML = `
+      <div class="hello"><h2>Hola 👋</h2><p>¿Qué necesitas cotizar hoy?</p></div>
+      <div class="menu">
+        <a href="#/nueva" class="primary"><span class="mi">➕</span><span><strong>Hacer cotización</strong><br><small>Formulario o por voz · envío por email y WhatsApp</small></span></a>
+        <a href="#/proveedores"><span class="mi">🏢</span><strong>Proveedores</strong><small>Agregar, editar o quitar proveedores</small></a>
+        <a href="#/panel"><span class="mi">📊</span><strong>Panel</strong><small>Funnel, histórico y éxito por proveedor</small></a>
+        <a href="#/status" style="grid-column:1/-1"><span class="mi">⏳</span><strong>Status</strong><small>Cotizaciones en espera: asignar proveedor y notificar</small></a>
+      </div>
+      <div class="kpis" id="homeKpis"></div>`;
+    try {
+      const s = await api('/stats');
+      $('#homeKpis').innerHTML = `
+        <div class="kpi"><b>${s.funnel.waiting}</b><span>En espera</span></div>
+        <div class="kpi"><b>${s.funnel.awarded}</b><span>Adjudicadas</span></div>
+        <div class="kpi"><b>${s.funnel.total}</b><span>Total enviadas</span></div>`;
+    } catch (_) {}
+  }
+
+  // ================= NUEVA COTIZACIÓN =================
+  let types = [];
+  let suppliers = [];
+  const newQuoteState = () => ({
+    items: [{ type: '', model: '', quantity: 1 }],
+    event_name: '', address: '', needed_date: '', entry_at: '', exit_at: '',
+    logistics_delivery: false, delivery_at: '', logistics_pickup: false, pickup_at: '',
+    notes: '', supplier_ids: new Set(), send_email: true, send_whatsapp: true,
+  });
+  let form = newQuoteState();
+  let manuallyDeselected = new Set();
+
+  async function renderNew() {
+    setHeader('Nueva cotización', true);
+    [types, suppliers] = await Promise.all([api('/equipment-types'), api('/suppliers')]);
+    drawNew();
+  }
+
+  function typeOptions(selected) {
+    return `<option value="">Selecciona tipo de equipo…</option>` +
+      types.map((t) => `<option ${t === selected ? 'selected' : ''}>${esc(t)}</option>`).join('') +
+      (selected && !types.includes(selected) ? `<option selected>${esc(selected)}</option>` : '') +
+      `<option value="__new">+ Otro tipo…</option>`;
+  }
+
+  function matchingSuppliers() {
+    const sel = form.items.map((i) => i.type.toLowerCase()).filter(Boolean);
+    return suppliers
+      .map((s) => ({ ...s, matches: s.equipment_types.filter((t) => sel.includes(t.toLowerCase())) }))
+      .filter((s) => s.matches.length);
+  }
+
+  function drawNew() {
+    const f = form;
+    view.innerHTML = `
+      <div class="card voice-card">
+        <h3>🎙️ Dictar cotización</h3>
+        <p>Habla de corrido y la app llena el formulario. Luego revisa y envía.</p>
+        <textarea id="dictation" placeholder="Ej: equipo pantalla LED modelo P3 cantidad 4, evento Feria Navidad, dirección Av. Providencia 1234, fecha 15 de diciembre, entrada 14 de diciembre a las 8, salida 16 de diciembre a las 22, logística ida y vuelta, proveedores todos"></textarea>
+        <div class="btn-row" style="margin-top:8px">
+          <button type="button" class="btn white" id="recBtn">🎤 ${Voice.supported ? 'Hablar' : 'Dictado no disponible'}</button>
+          <button type="button" class="btn light" id="applyDictation">✨ Llenar formulario</button>
+        </div>
+        <details><summary>Palabras clave que entiende</summary>
+          <code>equipo · modelo · cantidad · evento · dirección · fecha · entrada / montaje · salida / desmontaje · ida / entrega · vuelta / retiro · ida y vuelta · notas · proveedores (nombres o "todos")</code>
+        </details>
+      </div>
+
+      <form id="quoteForm" autocomplete="off">
+        <div class="card">
+          <h3><span class="step">1</span> Equipos</h3>
+          <div id="items">${f.items.map((it, i) => `
+            <div class="item" data-i="${i}">
+              <div class="item-head"><span>Equipo ${i + 1}</span>${f.items.length > 1 ? `<button type="button" class="btn ghost small" data-remove="${i}">Quitar</button>` : ''}</div>
+              <div class="item-grid">
+                <div class="full"><select data-k="type" aria-label="Tipo de equipo">${typeOptions(it.type)}</select></div>
+                <div class="input-wrap"><input type="text" id="model${i}" data-k="model" placeholder="Modelo" value="${esc(it.model)}">${micButton('model' + i)}</div>
+                <div><input type="number" data-k="quantity" min="1" inputmode="numeric" placeholder="Cant." value="${esc(it.quantity)}" aria-label="Cantidad"></div>
+              </div>
+            </div>`).join('')}
+          </div>
+          <button type="button" class="btn small" id="addItem">+ Agregar otro equipo</button>
+        </div>
+
+        <div class="card">
+          <h3><span class="step">2</span> Evento</h3>
+          <div class="field"><label for="event_name">Nombre del evento</label>
+            <div class="input-wrap"><input type="text" id="event_name" value="${esc(f.event_name)}" placeholder="Ej: Lanzamiento producto X">${micButton('event_name')}</div></div>
+          <div class="field"><label for="address">Dirección del evento</label>
+            <div class="input-wrap"><textarea id="address" rows="2" placeholder="Calle, número, comuna/ciudad">${esc(f.address)}</textarea>${micButton('address')}</div></div>
+          <div class="field"><label for="needed_date">Fecha en que se necesita</label><input type="date" id="needed_date" value="${esc(f.needed_date)}"></div>
+          <div class="row dt">
+            <div class="field"><label for="entry_at">Entrada (fecha y hora)</label><input type="datetime-local" id="entry_at" value="${esc(f.entry_at)}"></div>
+            <div class="field"><label for="exit_at">Salida (fecha y hora)</label><input type="datetime-local" id="exit_at" value="${esc(f.exit_at)}"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3><span class="step">3</span> Logística</h3>
+          <p class="muted small" style="margin:-6px 0 10px">Elige una, otra, ambas o ninguna.</p>
+          <label class="toggle ${f.logistics_delivery ? 'checked' : ''}"><input type="checkbox" id="logistics_delivery" ${f.logistics_delivery ? 'checked' : ''}>
+            <span class="t"><strong>🚚 Ida – llevar el equipo</strong><small>El proveedor entrega en la dirección del evento</small></span></label>
+          <div class="sub" ${f.logistics_delivery ? '' : 'hidden'} id="deliveryBox"><div class="field"><label for="delivery_at">Fecha y hora de entrega</label><input type="datetime-local" id="delivery_at" value="${esc(f.delivery_at)}"></div></div>
+          <label class="toggle ${f.logistics_pickup ? 'checked' : ''}"><input type="checkbox" id="logistics_pickup" ${f.logistics_pickup ? 'checked' : ''}>
+            <span class="t"><strong>↩️ Vuelta – retirar el equipo</strong><small>El proveedor retira al terminar el evento</small></span></label>
+          <div class="sub" ${f.logistics_pickup ? '' : 'hidden'} id="pickupBox"><div class="field"><label for="pickup_at">Fecha y hora de retiro</label><input type="datetime-local" id="pickup_at" value="${esc(f.pickup_at)}"></div></div>
+          <div class="field" style="margin-top:12px"><label for="notes">Observaciones</label>
+            <div class="input-wrap"><textarea id="notes" rows="2" placeholder="Horarios de acceso, contacto en sitio, potencia eléctrica…">${esc(f.notes)}</textarea>${micButton('notes')}</div></div>
+        </div>
+
+        <div class="card">
+          <h3><span class="step">4</span> ¿A qué proveedores enviar?</h3>
+          <div id="supplierPicker"></div>
+        </div>
+
+        <div class="card">
+          <h3><span class="step">5</span> Enviar por</h3>
+          <label class="toggle ${f.send_email ? 'checked' : ''}"><input type="checkbox" id="send_email" ${f.send_email ? 'checked' : ''}>
+            <span class="t"><strong>✉️ Email</strong><small>${config.emailConfigured ? 'Configurado' : '⚠️ SMTP no configurado: se registrará sin enviar'}</small></span></label>
+          <label class="toggle ${f.send_whatsapp ? 'checked' : ''}"><input type="checkbox" id="send_whatsapp" ${f.send_whatsapp ? 'checked' : ''}>
+            <span class="t"><strong>💬 WhatsApp</strong><small>${config.whatsappConfigured ? 'WhatsApp Business conectado' : 'Aún sin conectar: tendrás un botón para enviarlo desde tu WhatsApp'}</small></span></label>
+        </div>
+
+        <div class="sticky-actions"><button type="submit" class="btn primary big block" id="sendBtn">Enviar cotización</button></div>
+      </form>`;
+
+    drawSupplierPicker();
+    bindMics(view);
+    bindNewEvents();
+  }
+
+  function drawSupplierPicker() {
+    const box = $('#supplierPicker');
+    if (!box) return;
+    const anyType = form.items.some((i) => i.type);
+    if (!anyType) {
+      box.innerHTML = `<p class="muted small" style="margin:0">Primero elige el tipo de equipo: aquí aparecerán solo los proveedores que lo ofrecen.</p>`;
+      return;
+    }
+    const list = matchingSuppliers();
+    // Auto-select newly matching suppliers unless the user unchecked them
+    const ids = new Set(list.map((s) => s.id));
+    for (const id of [...form.supplier_ids]) if (!ids.has(id)) form.supplier_ids.delete(id);
+    for (const s of list) if (!manuallyDeselected.has(s.id)) form.supplier_ids.add(s.id);
+
+    if (!list.length) {
+      box.innerHTML = `<div class="notice">No hay proveedores para <b>${esc(form.items.map((i) => i.type).filter(Boolean).join(', '))}</b>.</div>
+        <a class="btn small" href="#/proveedores">+ Agregar proveedor</a>`;
+      return;
+    }
+    box.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <span class="muted small">${form.supplier_ids.size} de ${list.length} seleccionados</span>
+        <button type="button" class="btn ghost small" id="toggleAllSup">${form.supplier_ids.size === list.length ? 'Quitar todos' : 'Seleccionar todos'}</button>
+      </div>
+      ${list.map((s) => `
+        <label class="pick ${form.supplier_ids.has(s.id) ? 'on' : ''}">
+          <input type="checkbox" data-sup="${s.id}" ${form.supplier_ids.has(s.id) ? 'checked' : ''}>
+          <span class="info"><strong>${esc(s.company)}</strong>
+            <small>${esc(s.contact || '')}${s.contact ? ' · ' : ''}${s.email ? '✉️ ' + esc(s.email) : '<span style="color:var(--bad)">sin email</span>'}${s.whatsapp || s.phone ? ' · 💬' : ''}</small>
+            <span class="chips" style="margin-top:6px">${s.matches.map((t) => `<span class="chip">${esc(t)}</span>`).join('')}</span>
+          </span>
+        </label>`).join('')}`;
+    $$('[data-sup]', box).forEach((cb) => cb.addEventListener('change', () => {
+      const id = Number(cb.dataset.sup);
+      if (cb.checked) { form.supplier_ids.add(id); manuallyDeselected.delete(id); }
+      else { form.supplier_ids.delete(id); manuallyDeselected.add(id); }
+      drawSupplierPicker();
+    }));
+    $('#toggleAllSup', box).addEventListener('click', () => {
+      if (form.supplier_ids.size === list.length) list.forEach((s) => { form.supplier_ids.delete(s.id); manuallyDeselected.add(s.id); });
+      else list.forEach((s) => { form.supplier_ids.add(s.id); manuallyDeselected.delete(s.id); });
+      drawSupplierPicker();
+    });
+  }
+
+  function readForm() {
+    $$('#items .item').forEach((el) => {
+      const it = form.items[Number(el.dataset.i)];
+      if (!it) return;
+      const sel = $('[data-k=type]', el).value;
+      if (sel !== '__new') it.type = sel;
+      it.model = $('[data-k=model]', el).value;
+      it.quantity = Number($('[data-k=quantity]', el).value) || 1;
+    });
+    for (const k of ['event_name', 'address', 'needed_date', 'entry_at', 'exit_at', 'delivery_at', 'pickup_at', 'notes']) {
+      const el = $('#' + k);
+      if (el) form[k] = el.value;
+    }
+    for (const k of ['logistics_delivery', 'logistics_pickup', 'send_email', 'send_whatsapp']) {
+      const el = $('#' + k);
+      if (el) form[k] = el.checked;
+    }
+  }
+
+  function bindNewEvents() {
+    const formEl = $('#quoteForm');
+    formEl.addEventListener('change', (e) => {
+      const t = e.target;
+      if (t.dataset.k === 'type') {
+        if (t.value === '__new') {
+          const name = prompt('Nombre del nuevo tipo de equipo:');
+          if (name && name.trim()) {
+            const clean = name.trim();
+            api('/equipment-types', { method: 'POST', body: { name: clean } }).catch(() => {});
+            if (!types.includes(clean)) types.push(clean);
+            readForm();
+            form.items[Number(t.closest('.item').dataset.i)].type = clean;
+            drawNew();
+            return;
+          }
+          t.value = form.items[Number(t.closest('.item').dataset.i)].type;
+          return;
+        }
+        readForm();
+        drawSupplierPicker();
+      }
+      if (t.type === 'checkbox' && t.closest('.toggle')) {
+        t.closest('.toggle').classList.toggle('checked', t.checked);
+        if (t.id === 'logistics_delivery') $('#deliveryBox').hidden = !t.checked;
+        if (t.id === 'logistics_pickup') $('#pickupBox').hidden = !t.checked;
+        // convenient defaults: delivery = entry time, pickup = exit time
+        if (t.id === 'logistics_delivery' && t.checked && !$('#delivery_at').value) $('#delivery_at').value = $('#entry_at').value;
+        if (t.id === 'logistics_pickup' && t.checked && !$('#pickup_at').value) $('#pickup_at').value = $('#exit_at').value;
+      }
+    });
+    $('#addItem').addEventListener('click', () => { readForm(); form.items.push({ type: '', model: '', quantity: 1 }); drawNew(); });
+    $$('[data-remove]').forEach((b) => b.addEventListener('click', () => { readForm(); form.items.splice(Number(b.dataset.remove), 1); drawNew(); }));
+
+    // full dictation
+    let session = null;
+    $('#recBtn').addEventListener('click', () => {
+      const btn = $('#recBtn');
+      const ta = $('#dictation');
+      if (session) { session.stop(); return; }
+      const base = ta.value ? ta.value + ' ' : '';
+      btn.classList.add('rec');
+      btn.textContent = '⏹ Detener';
+      session = Voice.listen({
+        continuous: true,
+        onText(final, interim) { ta.value = (base + final + ' ' + interim).trim(); },
+        onEnd() { session = null; btn.classList.remove('rec'); btn.textContent = '🎤 Hablar'; if (ta.value.trim()) applyDictation(); },
+        onError(e) { session = null; btn.classList.remove('rec'); btn.textContent = '🎤 Hablar'; toast(e.message, true); },
+      });
+    });
+    $('#applyDictation').addEventListener('click', applyDictation);
+
+    formEl.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      readForm();
+      const items = form.items.filter((i) => i.type);
+      if (!items.length) return toast('Elige al menos un tipo de equipo', true);
+      if (!form.supplier_ids.size) return toast('Selecciona al menos un proveedor', true);
+      if (!form.send_email && !form.send_whatsapp && !confirm('No marcaste email ni WhatsApp. ¿Registrar la cotización sin enviar?')) return;
+      const btn = $('#sendBtn');
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner"></span> Enviando…';
+      try {
+        const res = await api('/quotes', { method: 'POST', body: { ...form, items, supplier_ids: [...form.supplier_ids] } });
+        form = newQuoteState();
+        manuallyDeselected = new Set();
+        showSendResults(res.quote, res.results, 'solicitud', 'Cotización ' + res.quote.code + ' enviada');
+        refreshBadge();
+        renderNew();
+      } catch (err) {
+        toast(err.message, true);
+        btn.disabled = false;
+        btn.textContent = 'Enviar cotización';
+      }
+    });
+  }
+
+  function applyDictation() {
+    const text = $('#dictation').value.trim();
+    if (!text) return toast('Primero dicta o escribe la cotización', true);
+    readForm();
+    const p = Voice.parseDictation(text, { knownTypes: types, suppliers });
+    if (p.items.length) {
+      const filled = form.items.filter((i) => i.type);
+      form.items = [...filled, ...p.items];
+    }
+    for (const k of ['event_name', 'address', 'needed_date', 'entry_at', 'exit_at', 'delivery_at', 'pickup_at', 'notes']) if (p[k]) form[k] = p[k];
+    if (p.logistics_delivery) form.logistics_delivery = true;
+    if (p.logistics_pickup) form.logistics_pickup = true;
+    if (form.logistics_delivery && !form.delivery_at) form.delivery_at = form.entry_at;
+    if (form.logistics_pickup && !form.pickup_at) form.pickup_at = form.exit_at;
+    for (const it of form.items) if (it.type && !types.some((t) => t.toLowerCase() === it.type.toLowerCase())) types.push(it.type);
+    // supplier selection from dictation
+    if (Array.isArray(p.supplier_ids) && p.supplier_ids.length) {
+      const chosen = new Set(p.supplier_ids);
+      manuallyDeselected = new Set(suppliers.filter((s) => !chosen.has(s.id)).map((s) => s.id));
+      form.supplier_ids = new Set();
+    }
+    const dict = $('#dictation').value;
+    drawNew();
+    $('#dictation').value = dict;
+    const found = [p.items.length && 'equipos', p.event_name && 'evento', p.address && 'dirección', p.needed_date && 'fecha',
+      p.entry_at && 'entrada', p.exit_at && 'salida', (p.logistics_delivery || p.logistics_pickup) && 'logística'].filter(Boolean);
+    toast(found.length ? '✓ Completado: ' + found.join(', ') + '. Revisa antes de enviar.' : 'No entendí datos. Usa palabras clave como "equipo", "modelo", "cantidad"…', !found.length);
+  }
+
+  async function showSendResults(quote, results, kind, title) {
+    const waLinks = {};
+    const needManualWa = results.filter((r) => r.whatsapp && r.whatsapp.status === 'simulado');
+    await Promise.all(needManualWa.map(async (r) => {
+      const sid = r.supplier_id || quote.suppliers.find((s) => s.company === r.company)?.supplier_id;
+      const k = r.kind || kind;
+      try { waLinks[r.company] = (await api(`/quotes/${quote.id}/whatsapp/${sid}?kind=${k}`)).url; } catch (_) {}
+    }));
+    openSheet(`
+      <h3>✅ ${esc(title)}</h3>
+      ${!config.emailConfigured ? '<div class="notice">El email aún no está configurado (SMTP), por eso no se envió realmente. Revisa el README para activarlo.</div>' : ''}
+      <ul class="result-list">${results.map((r) => `
+        <li><strong>${esc(r.company)}</strong>${r.kind ? ` <span class="muted small">(${r.kind === 'aprobacion' ? 'aprobación' : r.kind === 'rechazo' ? 'agradecimiento' : r.kind})</span>` : ''}
+          <div class="small" style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+            ${r.email ? `✉️ ${badge(r.email.status)}` : ''}
+            ${r.whatsapp ? `💬 ${r.whatsapp.status === 'simulado' && waLinks[r.company] ? `<a class="btn ok small" target="_blank" rel="noopener" href="${esc(waLinks[r.company])}">Enviar por WhatsApp</a>` : badge(r.whatsapp.status)}` : ''}
+          </div>
+          ${[r.email, r.whatsapp].filter((x) => x && x.status === 'error').map((x) => `<div class="small" style="color:var(--bad)">${esc(x.error)}</div>`).join('')}
+        </li>`).join('')}</ul>
+      <div class="btn-row"><a class="btn" href="#/cotizacion/${quote.id}" id="goDetail">Ver cotización</a><button class="btn primary" id="closeRes">Listo</button></div>`,
+    (s) => {
+      $('#closeRes', s).addEventListener('click', closeSheet);
+      $('#goDetail', s).addEventListener('click', closeSheet);
+    });
+  }
+
+  // ================= PROVEEDORES =================
+  async function renderSuppliers() {
+    setHeader('Proveedores', true);
+    const [list, tps] = await Promise.all([api('/suppliers?all=1'), api('/equipment-types')]);
+    types = tps;
+    let filter = '';
+    let typeFilter = '';
+    const draw = () => {
+      const q = Voice.norm(filter);
+      const shown = list.filter((s) =>
+        (!q || Voice.norm([s.company, s.contact, s.email, ...s.equipment_types].join(' ')).includes(q)) &&
+        (!typeFilter || s.equipment_types.some((t) => t.toLowerCase() === typeFilter.toLowerCase())));
+      $('#supList').innerHTML = shown.length ? shown.map((s) => `
+        <a class="list-item" href="javascript:void 0" data-edit="${s.id}" style="${s.active ? '' : 'opacity:.55'}">
+          <div class="top"><strong>${esc(s.company)}</strong>${s.active ? '' : '<span class="status st-cancelada">Inactivo</span>'}</div>
+          <div class="meta">${esc(s.contact || '—')}${s.email ? ' · ' + esc(s.email) : ''}${s.whatsapp ? ' · 💬 ' + esc(s.whatsapp) : s.phone ? ' · 📞 ' + esc(s.phone) : ''}</div>
+          <div class="chips" style="margin-top:6px">${s.equipment_types.map((t) => `<span class="chip">${esc(t)}</span>`).join('') || '<span class="muted small">Sin tipos de equipo</span>'}</div>
+        </a>`).join('') : `<div class="empty"><div class="e">🏢</div>${list.length ? 'Sin resultados' : 'Aún no tienes proveedores.<br>Agrega el primero.'}</div>`;
+      $$('[data-edit]').forEach((a) => a.addEventListener('click', () => supplierSheet(list.find((s) => s.id === Number(a.dataset.edit)))));
+    };
+    view.innerHTML = `
+      <button class="btn primary block big" id="addSup" style="margin-bottom:12px">+ Agregar proveedor</button>
+      <div class="row" style="margin-bottom:12px">
+        <input type="search" id="supSearch" placeholder="🔎 Buscar proveedor…">
+        <select id="supType"><option value="">Todos los equipos</option>${types.map((t) => `<option>${esc(t)}</option>`).join('')}</select>
+      </div>
+      <div id="supList"></div>
+      <details class="card" style="margin-top:16px"><summary><strong>Tipos de equipo</strong> <span class="muted small">(catálogo)</span></summary>
+        <div class="chips" id="typeChips" style="margin:12px 0"></div>
+        <div class="input-wrap"><input type="text" id="newType" placeholder="Nuevo tipo de equipo"><button class="btn small" id="addType">Agregar</button></div>
+      </details>`;
+    $('#addSup').addEventListener('click', () => supplierSheet(null));
+    $('#supSearch').addEventListener('input', (e) => { filter = e.target.value; draw(); });
+    $('#supType').addEventListener('change', (e) => { typeFilter = e.target.value; draw(); });
+    const drawTypes = () => {
+      $('#typeChips').innerHTML = types.map((t) => `<span class="chip">${esc(t)}<button data-deltype="${esc(t)}" aria-label="Eliminar">×</button></span>`).join('');
+      $$('[data-deltype]').forEach((b) => b.addEventListener('click', async () => {
+        await api('/equipment-types/' + encodeURIComponent(b.dataset.deltype), { method: 'DELETE' });
+        types = await api('/equipment-types');
+        drawTypes();
+        toast('Si algún proveedor aún lo usa, seguirá apareciendo');
+      }));
+    };
+    $('#addType').addEventListener('click', async () => {
+      const v = $('#newType').value.trim();
+      if (!v) return;
+      await api('/equipment-types', { method: 'POST', body: { name: v } });
+      types = await api('/equipment-types');
+      $('#newType').value = '';
+      drawTypes();
+    });
+    drawTypes();
+    draw();
+  }
+
+  function supplierSheet(s) {
+    const isNew = !s;
+    s = s || { company: '', contact: '', email: '', phone: '', whatsapp: '', equipment_types: [], active: true };
+    const selected = new Set(s.equipment_types);
+    const allTypes = [...new Set([...types, ...s.equipment_types])];
+    openSheet(`
+      <h3>${isNew ? 'Nuevo proveedor' : 'Editar proveedor'}</h3>
+      <form id="supForm">
+        <div class="field"><label for="s_company">Nombre del proveedor (empresa) *</label>
+          <div class="input-wrap"><input type="text" id="s_company" required value="${esc(s.company)}">${micButton('s_company')}</div></div>
+        <div class="field"><label for="s_contact">Nombre de la persona</label>
+          <div class="input-wrap"><input type="text" id="s_contact" value="${esc(s.contact)}">${micButton('s_contact')}</div></div>
+        <div class="field"><label for="s_email">Email</label><input type="email" id="s_email" inputmode="email" value="${esc(s.email)}" placeholder="ventas@proveedor.com"></div>
+        <div class="row">
+          <div class="field"><label for="s_phone">Teléfono</label><input type="tel" id="s_phone" value="${esc(s.phone)}" placeholder="+56 9 …"></div>
+          <div class="field"><label for="s_whatsapp">WhatsApp</label><input type="tel" id="s_whatsapp" value="${esc(s.whatsapp)}" placeholder="+56 9 …"></div>
+        </div>
+        <div class="field"><span class="label">Tipos de equipo que ofrece</span>
+          <div class="chips" id="s_types">${allTypes.map((t) => `<span class="chip sel ${selected.has(t) ? 'on' : ''}" data-t="${esc(t)}">${esc(t)}</span>`).join('')}</div>
+          <div class="input-wrap" style="margin-top:8px"><input type="text" id="s_newtype" placeholder="Otro tipo…"><button type="button" class="btn small" id="s_addtype">+</button></div>
+        </div>
+        ${isNew ? '' : `<label class="toggle ${s.active ? 'checked' : ''}"><input type="checkbox" id="s_active" ${s.active ? 'checked' : ''}><span class="t"><strong>Activo</strong><small>Los inactivos no aparecen al cotizar</small></span></label>`}
+        <div class="btn-row" style="margin-top:12px">
+          ${isNew ? '' : '<button type="button" class="btn danger" id="s_delete">Eliminar</button>'}
+          <button type="submit" class="btn primary">${isNew ? 'Agregar' : 'Guardar'}</button>
+        </div>
+      </form>`,
+    (root) => {
+      bindMics(root);
+      const bindChips = () => $$('#s_types .chip', root).forEach((c) => (c.onclick = () => {
+        const t = c.dataset.t;
+        if (selected.has(t)) selected.delete(t); else selected.add(t);
+        c.classList.toggle('on');
+      }));
+      bindChips();
+      $('#s_addtype', root).addEventListener('click', () => {
+        const v = $('#s_newtype', root).value.trim();
+        if (!v) return;
+        selected.add(v);
+        if (!$$('#s_types .chip', root).some((c) => c.dataset.t.toLowerCase() === v.toLowerCase())) {
+          $('#s_types', root).insertAdjacentHTML('beforeend', `<span class="chip sel on" data-t="${esc(v)}">${esc(v)}</span>`);
+          bindChips();
+        }
+        $('#s_newtype', root).value = '';
+      });
+      $('#s_delete', root)?.addEventListener('click', async () => {
+        if (!confirm(`¿Eliminar a ${s.company}?`)) return;
+        const r = await api('/suppliers/' + s.id, { method: 'DELETE' });
+        closeSheet();
+        toast(r.deactivated ? 'Tiene historial: se marcó como inactivo' : 'Proveedor eliminado');
+        renderSuppliers();
+      });
+      $('#supForm', root).addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const body = {
+          company: $('#s_company', root).value, contact: $('#s_contact', root).value, email: $('#s_email', root).value,
+          phone: $('#s_phone', root).value, whatsapp: $('#s_whatsapp', root).value, equipment_types: [...selected],
+          active: isNew ? true : $('#s_active', root).checked,
+        };
+        if (!body.email && !body.whatsapp && !body.phone && !confirm('Este proveedor no tiene email ni WhatsApp. ¿Guardar igual?')) return;
+        try {
+          await api('/suppliers' + (isNew ? '' : '/' + s.id), { method: isNew ? 'POST' : 'PUT', body });
+          closeSheet();
+          toast(isNew ? 'Proveedor agregado' : 'Cambios guardados');
+          renderSuppliers();
+        } catch (err) { toast(err.message, true); }
+      });
+    });
+  }
+
+  // ================= PANEL =================
+  async function renderPanel() {
+    setHeader('Panel', true);
+    const [stats, quotes] = await Promise.all([api('/stats'), api('/quotes')]);
+    const f = stats.funnel;
+    const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
+    const w = (n) => Math.max(40, f.total ? Math.round((n / f.total) * 100) : 40);
+    const waitingNo = quotes.filter((q) => q.status === 'en_espera' && !q.responded_count);
+    const waitingYes = quotes.filter((q) => q.status === 'en_espera' && q.responded_count);
+    const awarded = quotes.filter((q) => q.status === 'adjudicada');
+    const cancelled = quotes.filter((q) => q.status === 'cancelada');
+    const kcard = (q) => `<a class="kcard" href="#/cotizacion/${q.id}"><b>${esc(q.code)}</b> ${esc(q.event_name || '')}
+      <small>${esc(itemsSummary(q.items))}</small><small>${q.awarded_company ? '🏆 ' + esc(q.awarded_company) : fmtDate(q.needed_date)}</small></a>`;
+
+    view.innerHTML = `
+      <div class="card">
+        <h3>Funnel de cotizaciones</h3>
+        ${f.total ? `
+        <div class="funnel">
+          <div class="stage s1" style="width:${w(f.total)}%"><span>Enviadas</span><b>${f.total}</b></div>
+          <div class="stage s2" style="width:${w(f.withResponse)}%"><span>Con respuesta</span><b>${f.withResponse}</b></div>
+          <div class="stage s3" style="width:${w(f.awarded)}%"><span>Adjudicadas</span><b>${f.awarded}</b></div>
+        </div>
+        <div class="funnel-legend">
+          <div class="kpi"><b>${pct(f.awarded, f.total - f.waiting)}%</b><span>Éxito (de las cerradas)</span></div>
+          <div class="kpi"><b>${stats.requestsSent}</b><span>Solicitudes a proveedores</span></div>
+          <div class="kpi"><b style="color:var(--warn)">${f.waiting}</b><span>En espera</span></div>
+          <div class="kpi"><b style="color:var(--bad)">${f.cancelled}</b><span>Canceladas</span></div>
+        </div>` : '<div class="empty"><div class="e">📊</div>Aún no hay cotizaciones. <a href="#/nueva">Crea la primera</a>.</div>'}
+      </div>
+
+      <div class="card">
+        <h3>Estado actual</h3>
+        <div class="kanban">
+          <div class="kcol"><h4><span>⏳ Sin respuesta</span><span>${waitingNo.length}</span></h4>${waitingNo.map(kcard).join('') || '<span class="muted small">—</span>'}</div>
+          <div class="kcol"><h4><span>💬 Con respuesta</span><span>${waitingYes.length}</span></h4>${waitingYes.map(kcard).join('') || '<span class="muted small">—</span>'}</div>
+          <div class="kcol"><h4><span>🏆 Adjudicadas</span><span>${awarded.length}</span></h4>${awarded.slice(0, 15).map(kcard).join('') || '<span class="muted small">—</span>'}</div>
+          <div class="kcol"><h4><span>✖️ Canceladas</span><span>${cancelled.length}</span></h4>${cancelled.slice(0, 15).map(kcard).join('') || '<span class="muted small">—</span>'}</div>
+        </div>
+      </div>
+
+      ${stats.bySupplier.length ? `
+      <div class="card">
+        <h3>Éxito por proveedor</h3>
+        <table class="rank"><thead><tr><th>Proveedor</th><th>Invitado</th><th>Respondió</th><th>Ganó</th><th>% éxito</th></tr></thead>
+        <tbody>${stats.bySupplier.map((s) => `<tr><td>${esc(s.company)}<div class="bar"><i style="width:${pct(s.won, s.invited)}%"></i></div></td>
+          <td>${s.invited}</td><td>${s.responded}</td><td>${s.won}</td><td><b>${pct(s.won, s.invited)}%</b></td></tr>`).join('')}</tbody></table>
+      </div>` : ''}
+
+      <div class="card">
+        <h3>Histórico</h3>
+        <input type="search" id="histSearch" placeholder="🔎 Buscar por código, evento, equipo, proveedor…" style="margin-bottom:10px">
+        <div class="seg" id="histSeg">
+          <button data-f="" class="on">Todas (${quotes.length})</button>
+          <button data-f="en_espera">En espera (${f.waiting})</button>
+          <button data-f="adjudicada">Exitosas (${f.awarded})</button>
+          <button data-f="cancelada">No concretadas (${f.cancelled})</button>
+        </div>
+        <div id="histList"></div>
+      </div>`;
+
+    let st = '';
+    let q = '';
+    const drawHist = () => {
+      const nq = Voice.norm(q);
+      const rows = quotes.filter((x) => (!st || x.status === st) &&
+        (!nq || Voice.norm([x.code, x.event_name, x.address, x.awarded_company, itemsSummary(x.items)].join(' ')).includes(nq)));
+      $('#histList').innerHTML = rows.length ? rows.map((x) => `
+        <a class="list-item" href="#/cotizacion/${x.id}">
+          <div class="top"><strong>${esc(x.code)} ${esc(x.event_name || '')}</strong>${badge(x.status)}</div>
+          <div class="meta">${esc(itemsSummary(x.items))}</div>
+          <div class="meta">📅 ${fmtDate(x.needed_date)} · enviada ${fmtDate(x.created_at, false)} · ${x.sent_count} prov. · ${x.responded_count} resp.${x.awarded_company ? ' · 🏆 ' + esc(x.awarded_company) : ''}</div>
+        </a>`).join('') : '<div class="empty">Sin cotizaciones</div>';
+    };
+    $$('#histSeg button').forEach((b) => b.addEventListener('click', () => {
+      $$('#histSeg button').forEach((x) => x.classList.remove('on'));
+      b.classList.add('on');
+      st = b.dataset.f;
+      drawHist();
+    }));
+    $('#histSearch').addEventListener('input', (e) => { q = e.target.value; drawHist(); });
+    drawHist();
+  }
+
+  // ================= STATUS (asignar) =================
+  async function renderStatus() {
+    setHeader('Status', true);
+    const list = await api('/quotes?status=en_espera');
+    if (!list.length) {
+      view.innerHTML = `<div class="empty"><div class="e">🎉</div>No hay cotizaciones en espera.<br><br><a class="btn primary" href="#/nueva">+ Nueva cotización</a></div>`;
+      return;
+    }
+    const full = await Promise.all(list.map((q) => api('/quotes/' + q.id)));
+    view.innerHTML = `<p class="muted small" style="margin-top:0">${full.length} en espera. Registra los precios que te respondan y elige al ganador: se le enviará la aprobación y al resto un agradecimiento.</p>` +
+      full.map((q) => `<div class="card" id="q${q.id}">${assignCard(q)}</div>`).join('');
+    full.forEach((q) => bindAssign($('#q' + q.id), q, renderStatus));
+  }
+
+  function quoteSummary(q) {
+    const log = [q.logistics_delivery && `Ida${q.delivery_at ? ' ' + fmtDate(q.delivery_at) : ''}`, q.logistics_pickup && `Vuelta${q.pickup_at ? ' ' + fmtDate(q.pickup_at) : ''}`].filter(Boolean).join(' · ') || 'Sin logística';
+    return `
+      <dl class="kv">
+        <dt>Equipos</dt><dd>${q.items.map((i) => `${esc(i.quantity)}× ${esc(i.type)}${i.model ? ' – ' + esc(i.model) : ''}`).join('<br>')}</dd>
+        ${q.address ? `<dt>Dirección</dt><dd>${esc(q.address)}</dd>` : ''}
+        <dt>Se necesita</dt><dd>${fmtDate(q.needed_date)}</dd>
+        ${q.entry_at || q.exit_at ? `<dt>Entrada</dt><dd>${fmtDate(q.entry_at)}</dd><dt>Salida</dt><dd>${fmtDate(q.exit_at)}</dd>` : ''}
+        <dt>Logística</dt><dd>${log}</dd>
+        ${q.notes ? `<dt>Notas</dt><dd>${esc(q.notes)}</dd>` : ''}
+      </dl>`;
+  }
+
+  function assignCard(q) {
+    const open = q.status === 'en_espera';
+    return `
+      <div class="top" style="display:flex;justify-content:space-between;gap:8px;align-items:baseline">
+        <h3 style="margin:0"><a href="#/cotizacion/${q.id}" style="text-decoration:none">${esc(q.code)}</a> ${esc(q.event_name || '')}</h3>${badge(q.status)}
+      </div>
+      <p class="muted small" style="margin:2px 0 10px">Enviada ${fmtDate(q.created_at)}</p>
+      ${quoteSummary(q)}
+      <div class="label" style="margin-top:14px">Proveedores ${open ? '· elige al ganador' : ''}</div>
+      ${q.suppliers.map((s) => `
+        <div class="sup-row ${s.status === 'ganadora' ? 'win' : ''}" data-sid="${s.supplier_id}">
+          <label class="head">
+            ${open ? `<input type="radio" name="win${q.id}" value="${s.supplier_id}">` : ''}
+            <span class="info"><strong>${esc(s.company)}</strong><span class="muted small">${esc(s.contact || '')}${s.price ? ' · 💲 ' + esc(s.price) : ''}</span></span>
+            ${badge(s.status)}
+          </label>
+          ${open ? `<div class="resp"><input type="text" class="price" placeholder="Precio / respuesta recibida" value="${esc(s.price || '')}"><button type="button" class="btn small saveResp">Guardar</button></div>` : s.response_notes ? `<p class="small muted">${esc(s.response_notes)}</p>` : ''}
+          ${open ? `<div class="btn-row" style="margin-top:6px"><button type="button" class="btn ghost small resend">↻ Recordatorio</button>${s.whatsapp || s.phone ? '<button type="button" class="btn ghost small wa">💬 WhatsApp</button>' : ''}</div>` : ''}
+        </div>`).join('')}
+      ${open ? `
+        <label class="toggle checked" style="margin-top:10px"><input type="checkbox" class="notifyOthers" checked><span class="t"><strong>Avisar a los no seleccionados</strong><small>Email de agradecimiento: "en esta oportunidad trabajaremos con otro proveedor"</small></span></label>
+        <div class="btn-row">
+          <button type="button" class="btn danger cancelQ">Cancelar</button>
+          <button type="button" class="btn ok award" disabled>🏆 Asignar y notificar</button>
+        </div>` : ''}`;
+  }
+
+  function bindAssign(root, q, after) {
+    if (!root || q.status !== 'en_espera') return;
+    const awardBtn = $('.award', root);
+    $$(`input[name=win${q.id}]`, root).forEach((r) => r.addEventListener('change', () => {
+      awardBtn.disabled = false;
+      $$('.sup-row', root).forEach((row) => row.classList.toggle('win', Number(row.dataset.sid) === Number(r.value) && r.checked));
+    }));
+    $$('.sup-row', root).forEach((row) => {
+      const sid = Number(row.dataset.sid);
+      $('.saveResp', row).addEventListener('click', async () => {
+        const price = $('.price', row).value.trim();
+        try {
+          await api(`/quotes/${q.id}/suppliers/${sid}`, { method: 'PUT', body: { price, responded: !!price } });
+          toast(price ? 'Respuesta registrada' : 'Respuesta borrada');
+          after();
+        } catch (e) { toast(e.message, true); }
+      });
+      $('.resend', row).addEventListener('click', async () => {
+        try {
+          const r = await api(`/quotes/${q.id}/resend`, { method: 'POST', body: { supplier_id: sid, send_whatsapp: false } });
+          toast(`Recordatorio por email: ${STATUS_LABEL[r.results[0]?.email?.status] || '—'}`);
+        } catch (e) { toast(e.message, true); }
+      });
+      $('.wa', row)?.addEventListener('click', async () => {
+        const r = await api(`/quotes/${q.id}/whatsapp/${sid}?kind=solicitud`);
+        if (r.url) window.open(r.url, '_blank');
+      });
+    });
+    awardBtn.addEventListener('click', () => {
+      const sel = $(`input[name=win${q.id}]:checked`, root);
+      if (!sel) return;
+      const winner = q.suppliers.find((s) => s.supplier_id === Number(sel.value));
+      const others = q.suppliers.filter((s) => s.supplier_id !== winner.supplier_id);
+      const notifyOthers = $('.notifyOthers', root).checked;
+      openSheet(`
+        <h3>¿Asignar a ${esc(winner.company)}?</h3>
+        <ul class="result-list">
+          <li>✅ <b>${esc(winner.company)}</b> recibirá el email de <b>aprobación</b>${winner.price ? ` (valor: ${esc(winner.price)})` : ''}.</li>
+          ${others.length ? `<li>${notifyOthers ? '✉️' : '🔕'} ${others.map((o) => esc(o.company)).join(', ')} ${notifyOthers ? 'recibirán un email de agradecimiento indicando que esta vez se trabajará con otro proveedor.' : 'no serán notificados.'}</li>` : ''}
+        </ul>
+        <label class="toggle"><input type="checkbox" id="awWa"><span class="t"><strong>También por WhatsApp</strong><small>${config.whatsappConfigured ? 'Vía WhatsApp Business' : 'Te daré los botones para enviarlo'}</small></span></label>
+        <div class="btn-row"><button class="btn" id="awNo">Volver</button><button class="btn ok" id="awYes">Confirmar y enviar</button></div>`,
+      (s) => {
+        $('#awNo', s).addEventListener('click', closeSheet);
+        $('#awYes', s).addEventListener('click', async (e) => {
+          e.target.disabled = true;
+          e.target.innerHTML = '<span class="spinner"></span> Enviando…';
+          try {
+            const r = await api(`/quotes/${q.id}/award`, { method: 'POST', body: { supplier_id: winner.supplier_id, notify_others: notifyOthers, send_whatsapp: $('#awWa', s).checked } });
+            closeSheet();
+            refreshBadge();
+            showSendResults(r.quote, r.results, 'aprobacion', `${q.code} adjudicada a ${winner.company}`);
+            after();
+          } catch (err) { toast(err.message, true); e.target.disabled = false; e.target.textContent = 'Confirmar y enviar'; }
+        });
+      });
+    });
+    $('.cancelQ', root).addEventListener('click', async () => {
+      if (!confirm(`¿Cancelar ${q.code}? Se avisará por email a los proveedores que la solicitud fue cancelada.`)) return;
+      try {
+        await api(`/quotes/${q.id}/cancel`, { method: 'POST', body: { notify: true } });
+        toast('Cotización cancelada y proveedores avisados');
+        refreshBadge();
+        after();
+      } catch (e) { toast(e.message, true); }
+    });
+  }
+
+  // ================= DETALLE =================
+  async function renderDetail(id) {
+    setHeader('Cotización', true);
+    const q = await api('/quotes/' + id);
+    setHeader(q.code, true);
+    const KIND = { solicitud: 'Solicitud', aprobacion: 'Aprobación', rechazo: 'Agradecimiento', cancelacion: 'Cancelación' };
+    view.innerHTML = `
+      <div class="card" id="detailCard">${assignCard(q)}</div>
+      <div class="card msg-log">
+        <h3>Mensajes enviados</h3>
+        ${q.messages.length ? `<ul>${q.messages.map((m) => {
+          const sup = q.suppliers.find((s) => s.supplier_id === m.supplier_id);
+          const wa = m.channel === 'whatsapp' && m.status === 'simulado';
+          return `<li><span>${m.channel === 'email' ? '✉️' : '💬'} <b>${esc(KIND[m.kind] || m.kind)}</b> → ${esc(sup?.company || '')}<br><span class="muted">${fmtDate(m.created_at)}${m.error && m.status === 'error' ? ' · ' + esc(m.error) : ''}</span></span>
+            <span>${wa ? `<button class="btn ok small" data-wa="${m.supplier_id}" data-kind="${m.kind}">Enviar</button>` : badge(m.status)}</span></li>`;
+        }).join('')}</ul>` : '<p class="muted small">Sin mensajes</p>'}
+      </div>
+      <button class="btn danger block" id="delQuote">Eliminar cotización del historial</button>`;
+    bindAssign($('#detailCard'), q, () => renderDetail(id));
+    $$('[data-wa]').forEach((b) => b.addEventListener('click', async () => {
+      const r = await api(`/quotes/${q.id}/whatsapp/${b.dataset.wa}?kind=${b.dataset.kind}`);
+      if (r.url) window.open(r.url, '_blank');
+    }));
+    $('#delQuote').addEventListener('click', async () => {
+      if (!confirm('¿Eliminar definitivamente? No se notificará a nadie.')) return;
+      await api('/quotes/' + q.id, { method: 'DELETE' });
+      toast('Eliminada');
+      location.hash = '#/panel';
+    });
+  }
+
+  // ---------- router ----------
+  function setHeader(title, back) {
+    $('#title').textContent = title;
+    $('#backBtn').hidden = !back;
+  }
+  $('#backBtn').addEventListener('click', () => (history.length > 1 ? history.back() : (location.hash = '#/')));
+
+  async function refreshBadge() {
+    try {
+      const s = await api('/stats');
+      const b = $('#waitBadge');
+      b.textContent = s.funnel.waiting;
+      b.hidden = !s.funnel.waiting;
+    } catch (_) {}
+  }
+
+  async function route() {
+    if (activeMic) { activeMic.session.stop(); activeMic = null; }
+    closeSheet();
+    const [, page, id] = (location.hash || '#/').split('/');
+    $$('#tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === page));
+    window.scrollTo(0, 0);
+    try {
+      if (page === 'nueva') await renderNew();
+      else if (page === 'proveedores') await renderSuppliers();
+      else if (page === 'panel') await renderPanel();
+      else if (page === 'status') await renderStatus();
+      else if (page === 'cotizacion' && id) await renderDetail(id);
+      else await renderHome();
+    } catch (e) {
+      view.innerHTML = `<div class="empty"><div class="e">⚠️</div>${esc(e.message)}</div>`;
+    }
+  }
+
+  window.addEventListener('hashchange', route);
+  (async () => {
+    try { config = await api('/config'); } catch (_) {}
+    document.title = config.company || 'Cotizador';
+    refreshBadge();
+    route();
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  })();
+})();

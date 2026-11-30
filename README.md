@@ -1,0 +1,89 @@
+# Cotizador de Proveedores 📱
+
+App web para el celular (se instala como app) que envía **solicitudes de cotización automáticas** a proveedores por **email** y **WhatsApp**, y lleva el seguimiento hasta adjudicar.
+
+## Las 4 secciones
+
+| Botón | Qué hace |
+|---|---|
+| **➕ Hacer cotización** | Formulario **o dictado por voz**: tipo de equipo, modelo y cantidad (puedes poner varios equipos), nombre y dirección del evento, fecha en que se necesita, fecha/hora de **entrada** y **salida**, logística **ida** (llevar) y/o **vuelta** (retirar) con su fecha y hora, y observaciones. Al elegir el tipo de equipo **solo aparecen los proveedores que lo ofrecen**; marcas a cuáles enviar y si va por email, WhatsApp o ambos. |
+| **🏢 Proveedores** | Agregar, editar, desactivar o eliminar proveedores: empresa, persona de contacto, email, teléfono, WhatsApp y tipos de equipo que ofrecen. También el catálogo de tipos de equipo. |
+| **📊 Panel** | Funnel (Enviadas → Con respuesta → Adjudicadas), tablero por estado (sin respuesta / con respuesta / adjudicadas / canceladas), **% de éxito por proveedor** e **histórico** con buscador y filtros (todas, en espera, exitosas, no concretadas). |
+| **⏳ Status** | Cotizaciones en espera. Anotas el precio que te respondió cada proveedor, eliges al ganador y la app envía el **email de aprobación** al elegido y un **email de agradecimiento** ("en esta oportunidad trabajaremos con otro proveedor") al resto. Todo el panel se actualiza solo. También puedes enviar un recordatorio o cancelar la cotización (avisa a todos). |
+
+### Dictado por voz
+En "Hacer cotización" toca **🎤 Hablar** y di todo de corrido, por ejemplo:
+
+> "Equipo pantalla LED modelo P3 cantidad 4, evento Feria Navidad, dirección Avenida Providencia 1234, fecha 15 de diciembre, entrada 14 de diciembre a las 8 de la mañana, salida 16 de diciembre a las 10 de la noche, logística ida y vuelta, proveedores todos"
+
+La app llena el formulario y tú revisas antes de enviar. Cada campo de texto tiene además su propio 🎤.
+Funciona en Chrome (Android) y Safari (iPhone) y **requiere HTTPS**. Si tu navegador no lo soporta, usa el micrófono del teclado sobre el cuadro de texto y toca "Llenar formulario".
+
+## Ejecutar en local
+
+Requiere Node.js 22.13 o superior.
+
+```bash
+npm install
+cp .env.example .env    # y completa tus datos
+npm start               # http://localhost:3000
+npm test                # pruebas
+```
+
+Sin SMTP configurado la app funciona igual, pero los correos quedan registrados como "No enviado (sin configurar)".
+
+## Configurar el email
+
+En `.env` (o en las variables de entorno del hosting):
+
+```
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=465
+SMTP_SECURE=true
+SMTP_USER=tu-correo@gmail.com
+SMTP_PASS=<contraseña de aplicación>
+MAIL_FROM="Mi Empresa <tu-correo@gmail.com>"
+COMPANY_NAME=Mi Empresa
+SENDER_NAME=Tu Nombre
+SENDER_PHONE=+56 9 ...
+```
+
+- **Gmail / Google Workspace**: activa la verificación en 2 pasos y crea una *contraseña de aplicación* en https://myaccount.google.com/apppasswords.
+- **Outlook / Microsoft 365**: `smtp.office365.com`, puerto `587`, `SMTP_SECURE=false`.
+- Para mejor entrega a escala puedes usar Brevo, SendGrid, Resend o Amazon SES (todos dan datos SMTP).
+
+Los proveedores responden directamente a tu correo. Usa `MAIL_BCC` si quieres copia de cada envío.
+
+## WhatsApp
+
+**Mientras no conectes WhatsApp Business**, cada envío muestra un botón verde **"Enviar por WhatsApp"** que abre tu WhatsApp con el mensaje ya escrito para ese proveedor (un toque y enviar).
+
+**Para envío automático** (WhatsApp Business Cloud API de Meta):
+1. Crea una app en https://developers.facebook.com, agrega el producto WhatsApp y registra tu número.
+2. Copia el *token permanente* y el *Phone number ID* en `WHATSAPP_TOKEN` y `WHATSAPP_PHONE_NUMBER_ID`.
+3. Meta exige una **plantilla aprobada** para iniciar conversación con alguien que no te escribió en las últimas 24 h. Crea una plantilla de categoría *Utility* con un parámetro en el cuerpo (ej: `Hola, tenemos una solicitud: {{1}}`) y pon su nombre en `WHATSAPP_TEMPLATE`.
+
+## Publicarla para usarla en el celular
+
+Necesitas un hosting con HTTPS (requerido para el micrófono e instalar la app). Opciones simples:
+
+- **Railway / Render / Fly.io**: conecta este repositorio, usa el `Dockerfile` incluido, configura las variables de `.env.example` y **monta un volumen persistente en `/data`** (ahí vive la base de datos SQLite).
+- **Servidor propio (VPS)**: `docker build -t cotizador . && docker run -d -p 3000:3000 -v cotizador-data:/data --env-file .env cotizador` detrás de Caddy/Nginx con HTTPS.
+
+**Pon siempre `APP_PASSWORD`** cuando esté en internet: el navegador pedirá usuario (cualquiera) y esa contraseña.
+
+### Instalar en el celular
+Abre la URL → **Android (Chrome)**: menú ⋮ → *Agregar a pantalla principal*. **iPhone (Safari)**: Compartir → *Agregar a inicio*. Queda como una app con su ícono.
+
+## Estructura
+
+```
+src/server.js      API REST (proveedores, cotizaciones, adjudicación, estadísticas)
+src/db.js          Base de datos SQLite (node:sqlite, sin dependencias nativas)
+src/messaging.js   Plantillas de correo/WhatsApp y envío (SMTP + WhatsApp Cloud API)
+public/            App móvil (HTML/CSS/JS, PWA instalable)
+public/voice.js    Dictado por voz e interpretación del texto en español
+test/              Pruebas (npm test)
+```
+
+Estados: una cotización está **en espera**, **adjudicada** o **cancelada**; cada proveedor dentro de ella está **enviada**, **respondió**, **ganadora** o **no seleccionada**.
