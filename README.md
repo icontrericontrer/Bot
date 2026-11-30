@@ -19,6 +19,28 @@ En "Hacer cotización" toca **🎤 Hablar** y di todo de corrido, por ejemplo:
 La app llena el formulario y tú revisas antes de enviar. Cada campo de texto tiene además su propio 🎤.
 Funciona en Chrome (Android) y Safari (iPhone) y **requiere HTTPS**. Si tu navegador no lo soporta, usa el micrófono del teclado sobre el cuadro de texto y toca "Llenar formulario".
 
+## 🚀 Instalación en tu servidor (Legado Cóndor)
+
+Ya viene configurada para enviar desde **ignacio@legadocondor.cl** (Google Workspace), con copia oculta a la misma casilla para que cada envío quede en tu bandeja. El HTTPS es automático con Caddy y Let's Encrypt.
+
+**Antes (una sola vez):**
+1. **Contraseña de aplicación de Google**: entra con ignacio@legadocondor.cl a https://myaccount.google.com/apppasswords y crea una llamada "Cotizador". Necesitas la verificación en 2 pasos activa. Si la página dice que no está disponible, el administrador de Google Workspace de legadocondor.cl debe permitir las contraseñas de aplicación.
+2. **DNS**: crea un registro **A** `cotizaciones.legadocondor.cl` → IP de tu servidor (o el subdominio que prefieras).
+3. El servidor debe tener abiertos los puertos **80 y 443**.
+
+**Instalar** (Ubuntu/Debian, en el servidor):
+```bash
+git clone -b claude/supplier-quotation-app-x4olrk https://github.com/icontrericontrer/Bot.git cotizador
+cd cotizador
+sudo ./deploy/instalar.sh
+```
+El script instala Docker si falta y te pide el dominio, la contraseña para entrar a la app y la contraseña de aplicación de Google (no se muestran en pantalla y solo quedan en `.env` del servidor). Luego levanta todo y **te envía un correo de prueba**.
+
+**Actualizar** a una versión nueva: `git pull && sudo ./deploy/instalar.sh`
+**Probar el correo**: `docker compose exec app npm run probar-email`
+**Ver registros**: `docker compose logs -f app`
+**Respaldo de datos**: `docker compose cp app:/data ./respaldo-$(date +%F)`
+
 ## Ejecutar en local
 
 Requiere Node.js 22.13 o superior.
