@@ -7,6 +7,7 @@ const path = require('node:path');
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'cotizador-alerts-'));
 process.env.ADMIN_EMAIL = 'ignacio@legadocondor.cl';
 delete process.env.APP_PASSWORD;
+process.env.AUTH_DISABLED = '1';
 const msg = require('../src/messaging');
 const { setSetting } = require('../src/db');
 

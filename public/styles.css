@@ -135,7 +135,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .field > label, .label { display: block; font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
 .input-wrap { position: relative; display: flex; gap: 6px; }
 input[type=text], input[type=email], input[type=tel], input[type=number], input[type=date],
-input[type=datetime-local], input[type=search], select, textarea {
+input[type=datetime-local], input[type=search], input[type=password], input:not([type]), select, textarea {
   width: 100%; min-height: 46px; padding: 10px 12px;
   border: 1px solid var(--line); border-radius: 10px; background: var(--bg);
   outline: none; -webkit-appearance: none; appearance: none;
@@ -343,3 +343,14 @@ input, select, textarea { min-width: 0; max-width: 100%; }
 .info-row small { display: block; color: var(--muted); font-size: 12px; }
 .info-row a { word-break: break-all; }
 .card h3 .btn { white-space: nowrap; }
+
+/* login / accounts */
+body.auth-mode .tabbar { display: none; }
+body.auth-mode { padding-bottom: 24px; }
+.user-card { margin-top: 16px; }
+.user-card .who { display: flex; gap: 12px; align-items: center; }
+.user-card .who small { display: block; color: var(--muted); font-size: 13px; }
+.avatar { width: 40px; height: 40px; border-radius: 50%; background: var(--ink); color: #fff; display: grid; place-items: center; font-weight: 800;
+  box-shadow: inset 0 0 0 2px var(--primary); flex: none; }
+.btn .count { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--primary); color: #fff; font-size: 11px; line-height: 18px; margin-left: 4px; }
+.alert-banner.info { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); }

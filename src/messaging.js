@@ -73,13 +73,17 @@ ${bodyHtml}
 </div></body></html>`;
 }
 
-function signature() {
+function sender(quote) {
   const c = cfg();
+  return { ...c, sender: quote?.created_by_name || c.sender, senderPhone: quote?.created_by_name ? quote.created_by_phone || '' : c.senderPhone };
+}
+function signature(quote) {
+  const c = sender(quote);
   const lines = [c.sender ? `<strong>${esc(c.sender)}</strong>` : '', c.sender ? esc(c.company) : `<strong>${esc(c.company)}</strong>`, esc(c.senderPhone)].filter(Boolean);
   return `<p style="margin-top:24px">Saludos cordiales,<br>${lines.join('<br>')}</p>`;
 }
-function signatureText() {
-  const c = cfg();
+function signatureText(quote) {
+  const c = sender(quote);
   return ['Saludos cordiales,', c.sender, c.company, c.senderPhone].filter(Boolean).join('\n');
 }
 
@@ -110,7 +114,7 @@ ${itemsHtml}
 ${rowsHtml}
 <p style="margin-top:16px">Agradeceríamos que en su respuesta indique <strong>valor total, disponibilidad y condiciones</strong>.</p>
 <p style="color:#7a4a00"><strong>Recuerde:</strong> responda directamente a este correo indicando la cotización <strong>${esc(quote.code)}</strong>.</p>
-${signature()}`);
+${signature(quote)}`);
 
   const text = [
     `Hola ${supplier.contact || supplier.company},`,
@@ -126,7 +130,7 @@ ${signature()}`);
     'Por favor indique valor total, disponibilidad y condiciones.',
     `Recuerde: responda directamente a este correo indicando la cotización ${quote.code}.`,
     '',
-    signatureText(),
+    signatureText(quote),
   ].join('\n');
   return { subject, html, text };
 }
@@ -143,7 +147,7 @@ ${qs?.price ? `<p>Valor acordado: <strong>${esc(qs.price)}</strong></p>` : ''}
     .map(([k, v]) => `<tr><td style="padding:6px 8px 6px 0;color:#52606d;vertical-align:top;white-space:nowrap">${esc(k)}</td><td style="padding:6px 0"><strong>${esc(v)}</strong></td></tr>`)
     .join('')}</table>
 <p style="margin-top:16px">Por favor confírmenos la recepción <strong>respondiendo a este mismo correo</strong> (cotización ${esc(quote.code)}) y los próximos pasos (orden de compra, factura, coordinación de logística).</p>
-${signature()}`);
+${signature(quote)}`);
   const text = [
     `Hola ${supplier.contact || supplier.company},`,
     '',
@@ -155,7 +159,7 @@ ${signature()}`);
     '',
     `Por favor confírmenos la recepción respondiendo a este mismo correo (cotización ${quote.code}) y los próximos pasos.`,
     '',
-    signatureText(),
+    signatureText(quote),
   ].filter((l) => l !== null).join('\n');
   return { subject, html, text };
 }
@@ -166,8 +170,8 @@ function rejectionTemplate(quote, supplier) {
 <p>Hola ${esc(supplier.contact || supplier.company)},</p>
 <p>Muchas gracias por su tiempo y por la cotización enviada para <strong>${esc(quote.event_name || quote.code)}</strong>.</p>
 <p>Le informamos que en esta oportunidad hemos decidido trabajar con otro proveedor. Valoramos mucho su disposición y esperamos contar con ustedes en próximos proyectos.</p>
-${signature()}`);
-  const text = `Hola ${supplier.contact || supplier.company},\n\nMuchas gracias por su tiempo y por la cotización enviada para ${quote.event_name || quote.code}.\n\nLe informamos que en esta oportunidad hemos decidido trabajar con otro proveedor. Valoramos mucho su disposición y esperamos contar con ustedes en próximos proyectos.\n\n${signatureText()}`;
+${signature(quote)}`);
+  const text = `Hola ${supplier.contact || supplier.company},\n\nMuchas gracias por su tiempo y por la cotización enviada para ${quote.event_name || quote.code}.\n\nLe informamos que en esta oportunidad hemos decidido trabajar con otro proveedor. Valoramos mucho su disposición y esperamos contar con ustedes en próximos proyectos.\n\n${signatureText(quote)}`;
   return { subject, html, text };
 }
 
@@ -176,8 +180,8 @@ function cancellationTemplate(quote, supplier) {
   const html = layout(subject, `
 <p>Hola ${esc(supplier.contact || supplier.company)},</p>
 <p>Le informamos que la solicitud de cotización <strong>${esc(quote.code)}</strong> ha sido cancelada por nuestra parte. Muchas gracias por su tiempo y disposición.</p>
-${signature()}`);
-  const text = `Hola ${supplier.contact || supplier.company},\n\nLe informamos que la solicitud de cotización ${quote.code} ha sido cancelada por nuestra parte. Muchas gracias por su tiempo y disposición.\n\n${signatureText()}`;
+${signature(quote)}`);
+  const text = `Hola ${supplier.contact || supplier.company},\n\nLe informamos que la solicitud de cotización ${quote.code} ha sido cancelada por nuestra parte. Muchas gracias por su tiempo y disposición.\n\n${signatureText(quote)}`;
   return { subject, html, text };
 }
 
@@ -189,7 +193,7 @@ const TEMPLATES = {
 };
 
 // ---------- senders ----------
-async function sendEmail(to, { subject, html, text, isAlert = false }) {
+async function sendEmail(to, { subject, html, text, isAlert = false, bcc = '' }) {
   if (!to) return { status: 'omitido', error: 'Proveedor sin email' };
   const t = getTransporter();
   if (!t) {
@@ -200,7 +204,8 @@ async function sendEmail(to, { subject, html, text, isAlert = false }) {
     await t.sendMail({
       from: process.env.MAIL_FROM || process.env.SMTP_USER,
       to,
-      bcc: (!isAlert && process.env.MAIL_BCC) || undefined,
+      bcc: isAlert ? undefined : [...new Set([process.env.MAIL_BCC, bcc].filter(Boolean).map((x) => x.toLowerCase()))]
+        .filter((x) => x !== String(to).toLowerCase()).join(', ') || undefined,
       subject,
       html,
       text,

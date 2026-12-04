@@ -16,9 +16,13 @@
       credentials: 'same-origin',
     });
     const data = await r.json().catch(() => ({}));
+    if (r.status === 401 && data.login && !path.startsWith('/auth/')) { me = null; renderAuth(); throw new Error('Debes iniciar sesión'); }
     if (!r.ok) throw new Error(data.error || 'Error ' + r.status);
     return data;
   }
+
+  let me = null; // logged-in user
+  const isAdmin = () => me?.role === 'admin';
 
   let toastTimer;
   function toast(text, isErr = false) {
@@ -112,13 +116,45 @@
         <a href="#/status" style="grid-column:1/-1"><span class="mi">⏳</span><strong>Status</strong><small>Cotizaciones en espera: asignar proveedor y notificar</small></a>
       </div>
       <div class="kpis" id="homeKpis"></div>
-      <button type="button" class="btn ghost small block" id="alertsBtn" style="margin-top:16px">🔔 Avisos al administrador</button>`;
+      <div class="card user-card">
+        <div class="who"><span class="avatar">${esc((me?.name || '?').trim().charAt(0).toUpperCase())}</span>
+          <span><strong>${esc(me?.name || '')}</strong><small>${esc(me?.email || '')} · ${isAdmin() ? 'Administrador' : 'Usuario'}</small></span></div>
+        <div class="btn-row" style="margin-top:10px">
+          <button type="button" class="btn small" id="accountBtn">👤 Mi cuenta</button>
+          <button type="button" class="btn small" id="logoutBtn">Cerrar sesión</button>
+        </div>
+        ${isAdmin() ? `<div class="btn-row" style="margin-top:8px">
+          <button type="button" class="btn small" id="usersBtn">👥 Usuarios <b class="count" id="usersPending" hidden></b></button>
+          <button type="button" class="btn small" id="alertsBtn">🔔 Avisos</button>
+        </div>` : ''}
+      </div>`;
+    $('#accountBtn').addEventListener('click', accountSheet);
+    $('#logoutBtn').addEventListener('click', async () => {
+      if (!confirm('¿Cerrar sesión?')) return;
+      await api('/auth/logout', { method: 'POST' }).catch(() => {});
+      me = null;
+      renderAuth();
+    });
+    if (!isAdmin()) return loadHomeKpis();
+    $('#usersBtn').addEventListener('click', usersSheet);
     $('#alertsBtn').addEventListener('click', alertsSheet);
+    api('/users').then((list) => {
+      const n = list.filter((u) => u.status === 'pendiente').length;
+      if (!n) return;
+      $('#usersPending').textContent = n;
+      $('#usersPending').hidden = false;
+      $('.hello').insertAdjacentHTML('afterend', `<button type="button" class="alert-banner info" id="usersBanner">👥 <b>${n} persona${n > 1 ? 's' : ''}</b> pide${n > 1 ? 'n' : ''} acceso a la app · revisar</button>`);
+      $('#usersBanner').addEventListener('click', usersSheet);
+    }).catch(() => {});
     api('/alerts').then((a) => {
       if (!a.unseen) return;
       $('.hello').insertAdjacentHTML('afterend', `<button type="button" class="alert-banner" id="alertBanner">⚠️ <b>${a.unseen} aviso${a.unseen > 1 ? 's' : ''}</b> del sistema sin revisar · ver</button>`);
       $('#alertBanner').addEventListener('click', alertsSheet);
     }).catch(() => {});
+    loadHomeKpis();
+  }
+
+  async function loadHomeKpis() {
     try {
       const s = await api('/stats');
       $('#homeKpis').innerHTML = `
@@ -126,6 +162,153 @@
         <div class="kpi"><b>${s.funnel.awarded}</b><span>Adjudicadas</span></div>
         <div class="kpi"><b>${s.funnel.total}</b><span>Total enviadas</span></div>`;
     } catch (_) {}
+  }
+
+  // ================= CUENTAS =================
+  function renderAuth(mode = 'login', msg = '') {
+    closeSheet();
+    document.body.classList.add('auth-mode');
+    setHeader(config.appName || 'Cotizador RLA SAV', false);
+    const reg = mode === 'register';
+    view.innerHTML = `
+      <div class="hello"><span class="eyebrow">Cotizador RLA SAV</span><h2>${reg ? 'Crear cuenta' : 'Bienvenido'}</h2>
+        <p>${reg ? 'El administrador debe aprobar tu cuenta antes de que puedas entrar.' : 'Entra con tu correo y contraseña.'}</p></div>
+      ${msg ? `<div class="notice info" style="margin-bottom:12px">${msg}</div>` : ''}
+      <form class="card" id="authForm" autocomplete="on">
+        ${reg ? `<div class="field"><label for="a_name">Nombre y apellido</label><input id="a_name" autocomplete="name" required></div>` : ''}
+        <div class="field"><label for="a_email">Correo</label><input type="email" id="a_email" autocomplete="${reg ? 'email' : 'username'}" inputmode="email" required></div>
+        ${reg ? `<div class="field"><label for="a_phone">Teléfono (va en la firma de los correos)</label><input type="tel" id="a_phone" autocomplete="tel" placeholder="+56 9 …"></div>` : ''}
+        <div class="field"><label for="a_pass">Contraseña${reg ? ' (mínimo 8 caracteres)' : ''}</label><input type="password" id="a_pass" autocomplete="${reg ? 'new-password' : 'current-password'}" minlength="${reg ? 8 : 1}" required></div>
+        <button type="submit" class="btn primary block">${reg ? 'Crear cuenta' : 'Entrar'}</button>
+      </form>
+      <p style="text-align:center">${reg ? '¿Ya tienes cuenta? <a href="#" id="authSwitch">Entrar</a>' : '¿No tienes cuenta? <a href="#" id="authSwitch">Crear una</a>'}</p>
+      ${reg ? '' : '<p class="muted small" style="text-align:center">¿Olvidaste tu contraseña? Pídele al administrador que te asigne una nueva.</p>'}`;
+    $('#authSwitch').addEventListener('click', (e) => { e.preventDefault(); renderAuth(reg ? 'login' : 'register'); });
+    $('#authForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = $('#authForm button[type=submit]');
+      btn.disabled = true;
+      try {
+        if (reg) {
+          const r = await api('/auth/register', { method: 'POST', body: { name: $('#a_name').value, email: $('#a_email').value, phone: $('#a_phone').value, password: $('#a_pass').value } });
+          if (r.pending) return renderAuth('login', '✅ Cuenta creada. Le avisamos al administrador; podrás entrar cuando la apruebe.');
+          me = r.user;
+        } else {
+          me = (await api('/auth/login', { method: 'POST', body: { email: $('#a_email').value, password: $('#a_pass').value } })).user;
+        }
+        startApp();
+      } catch (err) {
+        toast(err.message, true);
+        btn.disabled = false;
+      }
+    });
+  }
+
+  function startApp() {
+    document.body.classList.remove('auth-mode');
+    refreshBadge();
+    if (!location.hash) history.replaceState(null, '', '#/');
+    route();
+  }
+
+  function accountSheet() {
+    openSheet(`
+      <h3>👤 Mi cuenta</h3>
+      <form id="accForm">
+        <div class="field"><label for="m_name">Nombre (aparece en la firma de los correos)</label><input id="m_name" value="${esc(me.name)}" required></div>
+        <div class="field"><label for="m_phone">Teléfono</label><input type="tel" id="m_phone" value="${esc(me.phone || '')}"></div>
+        <div class="field"><label>Correo</label><input value="${esc(me.email)}" disabled></div>
+        <details style="margin:8px 0 12px"><summary>Cambiar contraseña</summary>
+          <div class="field" style="margin-top:8px"><label for="m_cur">Contraseña actual</label><input type="password" id="m_cur" autocomplete="current-password"></div>
+          <div class="field"><label for="m_new">Nueva contraseña (mínimo 8)</label><input type="password" id="m_new" autocomplete="new-password" minlength="8"></div>
+        </details>
+        <div class="btn-row"><button type="button" class="btn" id="accClose">Cerrar</button><button type="submit" class="btn primary">Guardar</button></div>
+      </form>`,
+    (sh) => {
+      $('#accClose', sh).addEventListener('click', closeSheet);
+      $('#accForm', sh).addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const body = { name: $('#m_name', sh).value, phone: $('#m_phone', sh).value };
+        if ($('#m_new', sh).value) Object.assign(body, { current_password: $('#m_cur', sh).value, new_password: $('#m_new', sh).value });
+        try {
+          me = (await api('/auth/me', { method: 'PUT', body })).user;
+          closeSheet();
+          toast('Cambios guardados');
+          if (!location.hash || location.hash === '#/') renderHome();
+        } catch (err) { toast(err.message, true); }
+      });
+    });
+  }
+
+  async function usersSheet() {
+    let list;
+    try { list = await api('/users'); } catch (e) { return toast(e.message, true); }
+    const ST = { activo: ['Activo', 'st-adjudicada'], pendiente: ['Por aprobar', 'st-en_espera'], bloqueado: ['Desactivado', 'st-cancelada'] };
+    openSheet(`
+      <h3>👥 Usuarios</h3>
+      <p class="muted small" style="margin-top:-6px">Cualquiera puede crear su cuenta desde la pantalla de inicio; tú decides quién entra. Los usuarios pueden cotizar, asignar y gestionar proveedores; solo el administrador ve esta lista y los avisos y puede borrar cotizaciones.</p>
+      ${list.map((u) => `
+        <div class="list-item user-row" data-uid="${u.id}">
+          <div class="top"><strong>${esc(u.name)}${u.role === 'admin' ? ' ⭐' : ''}</strong><span class="status ${ST[u.status][1]}">${ST[u.status][0]}</span></div>
+          <div class="meta">${esc(u.email)}${u.phone ? ' · ' + esc(u.phone) : ''}</div>
+          <div class="meta">${u.quotes} cotizaci${u.quotes === 1 ? 'ón' : 'ones'} · ${u.last_login ? 'último ingreso ' + fmtDate(u.last_login.replace(' ', 'T') + 'Z') : 'nunca ha entrado'}</div>
+          ${u.is_main_admin ? '<div class="meta">Administrador principal</div>' : `
+          <div class="btn-row" style="margin-top:8px;flex-wrap:wrap">
+            ${u.status === 'pendiente' ? '<button class="btn small primary" data-act="aprobar">✓ Aprobar</button><button class="btn small danger" data-act="rechazar">Rechazar</button>' : ''}
+            ${u.status === 'activo' ? '<button class="btn small" data-act="desactivar">Desactivar</button>' : ''}
+            ${u.status === 'bloqueado' ? '<button class="btn small" data-act="aprobar">Reactivar</button>' : ''}
+            ${u.status !== 'pendiente' ? `<button class="btn small" data-act="clave">🔑 Nueva contraseña</button>
+              <button class="btn small" data-act="rol">${u.role === 'admin' ? 'Quitar admin' : 'Hacer admin'}</button>` : ''}
+          </div>`}
+        </div>`).join('')}
+      <div class="btn-row" style="margin-top:12px"><button class="btn" id="usrClose">Cerrar</button><button class="btn primary" id="usrAdd">+ Agregar usuario</button></div>`,
+    (sh) => {
+      $('#usrClose', sh).addEventListener('click', () => { closeSheet(); if (!location.hash || location.hash === '#/') renderHome(); });
+      $('#usrAdd', sh).addEventListener('click', addUserSheet);
+      $$('[data-act]', sh).forEach((b) => b.addEventListener('click', async () => {
+        const row = b.closest('[data-uid]');
+        const u = list.find((x) => x.id === Number(row.dataset.uid));
+        const act = b.dataset.act;
+        try {
+          if (act === 'aprobar') { await api(`/users/${u.id}`, { method: 'PUT', body: { status: 'activo' } }); toast(`${u.name} ya puede entrar ✓`); }
+          if (act === 'desactivar') { if (!confirm(`¿Desactivar a ${u.name}? No podrá entrar (su historial se mantiene).`)) return; await api(`/users/${u.id}`, { method: 'PUT', body: { status: 'bloqueado' } }); toast('Desactivado'); }
+          if (act === 'rechazar') { if (!confirm(`¿Rechazar la solicitud de ${u.name}?`)) return; await api(`/users/${u.id}`, { method: 'DELETE' }); toast('Solicitud rechazada'); }
+          if (act === 'rol') { await api(`/users/${u.id}`, { method: 'PUT', body: { role: u.role === 'admin' ? 'usuario' : 'admin' } }); toast('Permisos actualizados'); }
+          if (act === 'clave') {
+            const p = prompt(`Nueva contraseña para ${u.name} (mínimo 8 caracteres). Dísela a la persona; podrá cambiarla en "Mi cuenta".`);
+            if (!p) return;
+            await api(`/users/${u.id}`, { method: 'PUT', body: { password: p } });
+            toast('Contraseña cambiada');
+          }
+          usersSheet();
+        } catch (err) { toast(err.message, true); }
+      }));
+    });
+  }
+
+  function addUserSheet() {
+    openSheet(`
+      <h3>+ Agregar usuario</h3>
+      <form id="nuForm">
+        <div class="field"><label for="nu_name">Nombre</label><input id="nu_name" required></div>
+        <div class="field"><label for="nu_email">Correo</label><input type="email" id="nu_email" required></div>
+        <div class="field"><label for="nu_phone">Teléfono</label><input type="tel" id="nu_phone"></div>
+        <div class="field"><label for="nu_pass">Contraseña inicial (mínimo 8)</label><input id="nu_pass" minlength="8" required></div>
+        <label class="toggle"><input type="checkbox" id="nu_admin"><span class="t"><strong>Administrador</strong><small>Puede aprobar usuarios, ver avisos y borrar cotizaciones</small></span></label>
+        <div class="btn-row" style="margin-top:12px"><button type="button" class="btn" id="nuBack">Volver</button><button type="submit" class="btn primary">Crear</button></div>
+      </form>`,
+    (sh) => {
+      $('#nuBack', sh).addEventListener('click', usersSheet);
+      $('#nu_admin', sh).addEventListener('change', (e) => e.target.closest('.toggle').classList.toggle('checked', e.target.checked));
+      $('#nuForm', sh).addEventListener('submit', async (e) => {
+        e.preventDefault();
+        try {
+          await api('/users', { method: 'POST', body: { name: $('#nu_name', sh).value, email: $('#nu_email', sh).value, phone: $('#nu_phone', sh).value, password: $('#nu_pass', sh).value, role: $('#nu_admin', sh).checked ? 'admin' : 'usuario' } });
+          toast('Usuario creado: ya puede entrar');
+          usersSheet();
+        } catch (err) { toast(err.message, true); }
+      });
+    });
   }
 
   async function alertsSheet() {
@@ -859,7 +1042,7 @@
         <a class="list-item" href="#/cotizacion/${x.id}">
           <div class="top"><strong>${esc(x.code)} ${esc(x.event_name || '')}</strong>${badge(x.status)}</div>
           <div class="meta">${esc(itemsSummary(x.items))}</div>
-          <div class="meta">📅 ${fmtDate(x.needed_date)} · enviada ${fmtDate(x.created_at, false)} · ${x.sent_count} prov. · ${x.responded_count} resp.${x.awarded_company ? ' · 🏆 ' + esc(x.awarded_company) : ''}</div>
+          <div class="meta">📅 ${fmtDate(x.needed_date)} · enviada ${fmtDate(x.created_at, false)} · ${x.sent_count} prov. · ${x.responded_count} resp.${x.awarded_company ? ' · 🏆 ' + esc(x.awarded_company) : ''}${x.created_by_name ? ' · 👤 ' + esc(x.created_by_name) : ''}</div>
         </a>`).join('') : '<div class="empty">Sin cotizaciones</div>';
     };
     $$('#histSeg button').forEach((b) => b.addEventListener('click', () => {
@@ -965,6 +1148,8 @@
         ${q.entry_at || q.exit_at ? `<dt>Entrada</dt><dd>${fmtDate(q.entry_at)}</dd><dt>Salida</dt><dd>${fmtDate(q.exit_at)}</dd>` : ''}
         <dt>Logística</dt><dd>${log}</dd>
         ${q.notes ? `<dt>Notas</dt><dd>${esc(q.notes)}</dd>` : ''}
+        ${q.created_by_name ? `<dt>Creada por</dt><dd>${esc(q.created_by_name)}</dd>` : ''}
+        ${q.closed_by_name && q.status !== 'en_espera' ? `<dt>${q.status === 'adjudicada' ? 'Asignada por' : 'Cancelada por'}</dt><dd>${esc(q.closed_by_name)}</dd>` : ''}
       </dl>`;
   }
 
@@ -1166,14 +1351,14 @@
             <span>${wa ? `<button class="btn ok small" data-wa="${m.supplier_id}" data-kind="${m.kind}">Enviar</button>` : badge(m.status)}</span></li>`;
         }).join('')}</ul>` : '<p class="muted small">Sin mensajes</p>'}
       </div>
-      <button class="btn danger block" id="delQuote">Eliminar cotización del historial</button>`;
+      ${isAdmin() ? '<button class="btn danger block" id="delQuote">Eliminar cotización del historial</button>' : ''}`;
     bindAssign($('#detailCard'), q, () => renderDetail(id));
     bindReplies($('#detailCard'), q, () => renderDetail(id));
     $$('[data-wa]').forEach((b) => b.addEventListener('click', async () => {
       const r = await api(`/quotes/${q.id}/whatsapp/${b.dataset.wa}?kind=${b.dataset.kind}`);
       if (r.url) window.open(r.url, '_blank');
     }));
-    $('#delQuote').addEventListener('click', async () => {
+    $('#delQuote')?.addEventListener('click', async () => {
       if (!confirm('¿Eliminar definitivamente? No se notificará a nadie.')) return;
       await api('/quotes/' + q.id, { method: 'DELETE' });
       toast('Eliminada');
@@ -1189,6 +1374,7 @@
   $('#backBtn').addEventListener('click', () => (history.length > 1 ? history.back() : (location.hash = '#/')));
 
   async function refreshBadge() {
+    if (!me) return;
     try {
       const s = await api('/stats');
       const b = $('#waitBadge');
@@ -1202,6 +1388,7 @@
   }
 
   async function route() {
+    if (!me) return renderAuth();
     if (activeMic) { activeMic.session.stop(); activeMic = null; }
     closeSheet();
     const [, page, id] = (location.hash || '#/').split('/');
@@ -1225,10 +1412,14 @@
     if (location.hash.startsWith('#/status') && $('#sheet').hidden && !document.activeElement?.matches('input,select,textarea')) renderStatus().catch(() => {});
   }, 120000);
   (async () => {
-    try { config = await api('/config'); } catch (_) {}
-    document.title = config.appName || 'Cotizador RLA SAV';
-    refreshBadge();
-    route();
+    document.title = config.appName;
+    try { me = (await api('/auth/me')).user; } catch (_) {}
+    if (!me) renderAuth();
+    else {
+      try { config = await api('/config'); } catch (_) {}
+      document.title = config.appName || 'Cotizador RLA SAV';
+      startApp();
+    }
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   })();
 })();

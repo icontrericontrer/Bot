@@ -6,6 +6,7 @@ const path = require('node:path');
 
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'cotizador-'));
 delete process.env.APP_PASSWORD;
+process.env.AUTH_DISABLED = '1';
 delete process.env.SMTP_HOST;
 const app = require('../src/server');
 

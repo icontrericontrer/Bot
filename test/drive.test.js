@@ -7,6 +7,7 @@ const http = require('node:http');
 
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'cotizador-drive-'));
 delete process.env.APP_PASSWORD;
+process.env.AUTH_DISABLED = '1';
 delete process.env.SMTP_HOST;
 
 test('sincroniza cotizaciones, proveedores y respuestas con Google Drive', async () => {
@@ -88,8 +89,10 @@ test('modo pull: el script de Google pide los datos con su clave', async () => {
   assert.equal(ack.status, 200);
   assert.equal(drive.lastSync().url, 'https://docs.google.com/spreadsheets/d/y');
   assert.equal(drive.lastSync().ok, true);
-  // el resto de la app sigue protegida con la contraseña
+  // el resto de la app sigue protegida: pide iniciar sesión
+  process.env.AUTH_DISABLED = '0';
   assert.equal((await fetch(base + '/api/drive')).status, 401);
+  process.env.AUTH_DISABLED = '1';
   delete process.env.APP_PASSWORD;
   server.close();
 });

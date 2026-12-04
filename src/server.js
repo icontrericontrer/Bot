@@ -18,9 +18,13 @@ const excel = require('./excel');
 const inbox = require('./inbox');
 const alerts = require('./alerts');
 const drive = require('./drive');
+const auth = require('./auth');
+
+auth.bootstrapAdmin();
 
 const APP_NAME = process.env.APP_NAME || 'Cotizador RLA SAV';
 const app = express();
+app.set('trust proxy', 1); // behind Render's proxy: req.secure / req.ip are correct
 app.use(express.json({ limit: '1mb' }));
 
 // Health check for the hosting platform (no auth, no data)
@@ -45,21 +49,10 @@ app.post('/drive-export/ack', (req, res) => {
   res.json({ ok: true });
 });
 
-// ---------- auth (HTTP Basic, only if APP_PASSWORD is set) ----------
-app.use((req, res, next) => {
-  const pass = process.env.APP_PASSWORD;
-  if (!pass) return next();
-  const header = req.headers.authorization || '';
-  const [, b64] = header.split(' ');
-  const given = b64 ? Buffer.from(b64, 'base64').toString().split(':').slice(1).join(':') : '';
-  const a = crypto.createHash('sha256').update(given).digest();
-  const b = crypto.createHash('sha256').update(pass).digest();
-  if (crypto.timingSafeEqual(a, b)) return next();
-  res.set('WWW-Authenticate', `Basic realm="${APP_NAME}", charset="UTF-8"`);
-  res.status(401).send('Acceso restringido');
-});
-
+// The app shell (HTML/JS/CSS) is public; every /api route needs a logged-in user.
 app.use(express.static(path.join(__dirname, '..', 'public')));
+app.use('/api', auth.router);
+app.use('/api', auth.requireUser);
 
 // Any successful change made in the app → update the Excel in Google Drive (debounced)
 app.use('/api', (req, res, next) => {
@@ -79,8 +72,11 @@ const parseQuote = (q) =>
 
 const getSupplier = (id) => parseSupplier(db.prepare('SELECT * FROM suppliers WHERE id = ?').get(id));
 
+const QUOTE_USERS = `cu.name AS created_by_name, cu.email AS created_by_email, cu.phone AS created_by_phone, xu.name AS closed_by_name`;
+const QUOTE_USERS_JOIN = 'LEFT JOIN users cu ON cu.id = q.created_by LEFT JOIN users xu ON xu.id = q.closed_by';
+
 function getQuote(id) {
-  const q = parseQuote(db.prepare('SELECT * FROM quotes WHERE id = ?').get(id));
+  const q = parseQuote(db.prepare(`SELECT q.*, ${QUOTE_USERS} FROM quotes q ${QUOTE_USERS_JOIN} WHERE q.id = ?`).get(id));
   if (!q) return null;
   q.suppliers = db
     .prepare(
@@ -119,6 +115,7 @@ function bad(message, status = 400) {
 async function notify(quote, supplier, kind, channels = { email: true, whatsapp: true }) {
   const qs = quote.suppliers?.find((s) => s.supplier_id === supplier.id);
   const tpl = msg.TEMPLATES[kind](quote, supplier, qs);
+  tpl.bcc = quote.created_by_email || ''; // the person who made the quote gets a copy
   const log = db.prepare(
     'INSERT INTO messages (quote_id, supplier_id, channel, kind, recipient, subject, status, error) VALUES (?,?,?,?,?,?,?,?)'
   );
@@ -255,10 +252,10 @@ app.get('/api/quotes', (req, res) => {
   }
   const rows = db
     .prepare(
-      `SELECT q.*, s.company AS awarded_company,
+      `SELECT q.*, s.company AS awarded_company, ${QUOTE_USERS},
         (SELECT COUNT(*) FROM quote_suppliers WHERE quote_id = q.id) AS sent_count,
         (SELECT COUNT(*) FROM quote_suppliers WHERE quote_id = q.id AND status IN ('respondida','ganadora','no_seleccionada') AND responded_at IS NOT NULL) AS responded_count
-       FROM quotes q LEFT JOIN suppliers s ON s.id = q.awarded_supplier_id
+       FROM quotes q LEFT JOIN suppliers s ON s.id = q.awarded_supplier_id ${QUOTE_USERS_JOIN}
        ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
        ORDER BY q.id DESC`
     )
@@ -274,7 +271,7 @@ app.get('/api/quotes/:id', (req, res) => {
 });
 
 /** Validate, store and send a quote request. Used by the form and by the Excel import. */
-async function createAndSendQuote(b) {
+async function createAndSendQuote(b, user) {
   const items = (Array.isArray(b.items) ? b.items : [])
     .map((i) => ({ type: String(i.type || '').trim(), model: String(i.model || '').trim(), quantity: Number(i.quantity) || 1 }))
     .filter((i) => i.type);
@@ -288,14 +285,14 @@ async function createAndSendQuote(b) {
     const r = db
       .prepare(
         `INSERT INTO quotes (event_name, address, needed_date, entry_at, exit_at, logistics_delivery, delivery_at,
-          logistics_pickup, pickup_at, notes, items) VALUES (?,?,?,?,?,?,?,?,?,?,?)`
+          logistics_pickup, pickup_at, notes, items, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
       )
       .run(
         String(b.event_name || ''), String(b.address || ''), b.needed_date || null, b.entry_at || null, b.exit_at || null,
         // logistics: only yes/no; the times are the entry/exit times of the event
         b.logistics_delivery ? 1 : 0, b.logistics_delivery ? b.entry_at || null : null,
         b.logistics_pickup ? 1 : 0, b.logistics_pickup ? b.exit_at || null : null,
-        String(b.notes || ''), JSON.stringify(items)
+        String(b.notes || ''), JSON.stringify(items), user?.id || null
       );
     const qid = Number(r.lastInsertRowid);
     db.prepare('UPDATE quotes SET code = ? WHERE id = ?').run('COT-' + String(qid).padStart(4, '0'), qid);
@@ -312,7 +309,7 @@ async function createAndSendQuote(b) {
 }
 
 app.post('/api/quotes', asyncH(async (req, res) => {
-  res.status(201).json(await createAndSendQuote(req.body || {}));
+  res.status(201).json(await createAndSendQuote(req.body || {}, req.user));
 }));
 
 /** Register a supplier's response (price/notes) */
@@ -342,7 +339,7 @@ app.post('/api/quotes/:id/award', asyncH(async (req, res) => {
   const channels = { email: req.body?.send_email !== false, whatsapp: req.body?.send_whatsapp !== false };
 
   tx(() => {
-    db.prepare("UPDATE quotes SET status='adjudicada', awarded_supplier_id=?, closed_at=datetime('now') WHERE id=?").run(winnerId, q.id);
+    db.prepare("UPDATE quotes SET status='adjudicada', awarded_supplier_id=?, closed_at=datetime('now'), closed_by=? WHERE id=?").run(winnerId, req.user?.id || null, q.id);
     db.prepare("UPDATE quote_suppliers SET status = CASE WHEN supplier_id = ? THEN 'ganadora' ELSE 'no_seleccionada' END WHERE quote_id = ?").run(winnerId, q.id);
   });
 
@@ -361,7 +358,7 @@ app.post('/api/quotes/:id/cancel', asyncH(async (req, res) => {
   if (!q) throw bad('Cotización no encontrada', 404);
   if (q.status !== 'en_espera') throw bad('Esta cotización ya está cerrada');
   tx(() => {
-    db.prepare("UPDATE quotes SET status='cancelada', closed_at=datetime('now') WHERE id=?").run(q.id);
+    db.prepare("UPDATE quotes SET status='cancelada', closed_at=datetime('now'), closed_by=? WHERE id=?").run(req.user?.id || null, q.id);
     db.prepare("UPDATE quote_suppliers SET status='no_seleccionada' WHERE quote_id=?").run(q.id);
   });
   const results = [];
@@ -400,7 +397,7 @@ app.get('/api/quotes/:id/whatsapp/:sid', (req, res) => {
   res.json({ text, phone, url: phone ? `https://wa.me/${phone}?text=${encodeURIComponent(text)}` : null });
 });
 
-app.delete('/api/quotes/:id', (req, res) => {
+app.delete('/api/quotes/:id', auth.requireAdmin, (req, res) => {
   for (const r of db.prepare('SELECT id FROM replies WHERE quote_id = ?').all(req.params.id)) {
     fs.rmSync(path.join(inbox.ATTACH_DIR, String(r.id)), { recursive: true, force: true });
   }
@@ -484,7 +481,7 @@ app.post('/api/excel/cotizaciones', rawXlsx, asyncH(async (req, res) => {
   const sent = [];
   for (const q of quotes) {
     for (const i of q.items) addType.run(i.type);
-    sent.push(await createAndSendQuote({ ...q, ...channels }));
+    sent.push(await createAndSendQuote({ ...q, ...channels }, req.user));
   }
   res.status(201).json({ dry, sent });
 }));
@@ -559,6 +556,7 @@ app.get('/api/replies/:id/files/:i', (req, res) => {
 });
 
 // ---------- admin alerts ----------
+app.use('/api/alerts', auth.requireAdmin);
 app.get('/api/alerts', (req, res) => {
   res.json({ admin: alerts.adminEmail(), unseen: alerts.listAlerts({ onlyUnseen: true }).length, alerts: alerts.listAlerts({ limit: 30 }) });
 });

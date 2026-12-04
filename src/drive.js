@@ -42,7 +42,9 @@ function snapshot() {
     `SELECT q.*, s.company AS awarded_company, qs.price AS awarded_price,
        (SELECT COUNT(*) FROM quote_suppliers x WHERE x.quote_id = q.id) AS invited,
        (SELECT COUNT(*) FROM quote_suppliers x WHERE x.quote_id = q.id AND (x.responded_at IS NOT NULL OR x.status = 'ganadora')) AS responded
+     , cu.name AS created_by_name, xu.name AS closed_by_name
      FROM quotes q LEFT JOIN suppliers s ON s.id = q.awarded_supplier_id
+     LEFT JOIN users cu ON cu.id = q.created_by LEFT JOIN users xu ON xu.id = q.closed_by
      LEFT JOIN quote_suppliers qs ON qs.quote_id = q.id AND qs.supplier_id = q.awarded_supplier_id
      ORDER BY q.id DESC`
   ).all();
@@ -63,12 +65,14 @@ function snapshot() {
   return {
     Cotizaciones: [
       ['Código', 'Estado', 'Enviada', 'Evento', 'Dirección', 'Equipos', 'Fecha requerida', 'Entrada / montaje', 'Salida / desmontaje',
-        'Logística', 'Proveedores invitados', 'Respondieron', 'Adjudicada a', 'Precio adjudicado', 'Cerrada', 'Observaciones'],
+        'Logística', 'Proveedores invitados', 'Respondieron', 'Adjudicada a', 'Precio adjudicado', 'Cerrada', 'Observaciones',
+        'Creada por', 'Cerrada por'],
       ...quotes.map((q) => [
         q.code, STATUS[q.status] || q.status, fmtUtc(q.created_at), q.event_name || '', q.address || '', items(q.items),
         q.needed_date || '', fmtLocal(q.entry_at), fmtLocal(q.exit_at),
         [q.logistics_delivery && 'Ida', q.logistics_pickup && 'Vuelta'].filter(Boolean).join(' + ') || 'No',
         q.invited, q.responded, q.awarded_company || '', q.awarded_price || '', fmtUtc(q.closed_at), q.notes || '',
+        q.created_by_name || '', q.closed_by_name || '',
       ]),
     ],
     'Proveedores por cotización': [
