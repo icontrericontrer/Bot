@@ -494,21 +494,25 @@ app.get('/api/excel/historial', asyncH(async (req, res) => {
 // ---------- supplier replies (mailbox) ----------
 app.get('/api/inbox', (req, res) => {
   const unmatched = db.prepare("SELECT COUNT(*) AS n FROM replies WHERE supplier_id IS NULL AND state = 'asignada'").get().n;
-  const pending = db.prepare("SELECT COUNT(*) AS n FROM replies WHERE state = 'pendiente'").get().n;
+  // unclassified emails from the company mailbox are only for the administrator
+  const pending = req.user.role === 'admin' ? db.prepare("SELECT COUNT(*) AS n FROM replies WHERE state = 'pendiente'").get().n : 0;
   res.json({ configured: inbox.inboxConfigured(), last: inbox.lastCheck(), unmatched, pending });
 });
 app.post('/api/inbox/check', asyncH(async (req, res) => {
-  res.json(await inbox.checkInbox());
+  const r = await inbox.checkInbox();
+  res.json(req.user.role === 'admin' ? r : { ...r, candidates: 0 });
 }));
 app.put('/api/replies/:id', asyncH((req, res) => {
   // assign an unmatched reply (already linked to a quote) to one of its suppliers
   const r = db.prepare('SELECT * FROM replies WHERE id = ?').get(req.params.id);
   if (!r) throw bad('Respuesta no encontrada', 404);
+  if (r.state !== 'asignada' && req.user.role !== 'admin') throw bad('Solo el administrador puede asignar este correo', 403);
   inbox.assignReply(r.id, r.quote_id, Number(req.body?.supplier_id));
   res.json(getQuote(r.quote_id));
 }));
 
-// "Posibles respuestas": emails without the quote code that look like supplier replies
+// "Posibles respuestas": emails without the quote code that look like supplier replies — administrator only
+app.use('/api/inbox/candidates', auth.requireAdmin);
 app.get('/api/inbox/candidates', (req, res) => {
   const state = req.query.state === 'descartada' ? 'descartada' : 'pendiente';
   const rows = db.prepare(
@@ -524,7 +528,7 @@ app.get('/api/inbox/candidates', (req, res) => {
   }));
   res.json({ rows, quotes });
 });
-app.post('/api/replies/:id/assign', asyncH((req, res) => {
+app.post('/api/replies/:id/assign', auth.requireAdmin, asyncH((req, res) => {
   const quoteId = Number(req.body?.quote_id);
   const supplierId = Number(req.body?.supplier_id) || null;
   inbox.assignReply(Number(req.params.id), quoteId, supplierId);
@@ -535,9 +539,9 @@ const setReplyState = (from, to) => (req, res) => {
   if (!r.changes) return res.status(404).json({ error: 'Correo no encontrado' });
   res.json({ ok: true });
 };
-app.post('/api/replies/:id/discard', setReplyState(['pendiente'], 'descartada'));
-app.post('/api/replies/:id/restore', setReplyState(['descartada'], 'pendiente'));
-app.delete('/api/replies/:id', (req, res) => {
+app.post('/api/replies/:id/discard', auth.requireAdmin, setReplyState(['pendiente'], 'descartada'));
+app.post('/api/replies/:id/restore', auth.requireAdmin, setReplyState(['descartada'], 'pendiente'));
+app.delete('/api/replies/:id', auth.requireAdmin, (req, res) => {
   const id = Number(req.params.id);
   const r = db.prepare("DELETE FROM replies WHERE id = ? AND state = 'descartada'").run(id);
   if (!r.changes) return res.status(400).json({ error: 'Solo se pueden eliminar correos descartados' });
@@ -545,7 +549,8 @@ app.delete('/api/replies/:id', (req, res) => {
   res.json({ ok: true });
 });
 app.get('/api/replies/:id/files/:i', (req, res) => {
-  const r = db.prepare('SELECT attachments FROM replies WHERE id = ?').get(req.params.id);
+  const r = db.prepare('SELECT attachments, state FROM replies WHERE id = ?').get(req.params.id);
+  if (r && r.state !== 'asignada' && req.user.role !== 'admin') return res.status(403).json({ error: 'Solo el administrador puede ver este correo' });
   const a = r && JSON.parse(r.attachments || '[]')[Number(req.params.i)];
   if (!a) return res.status(404).json({ error: 'Adjunto no encontrado' });
   const file = path.join(inbox.ATTACH_DIR, String(Number(req.params.id)), path.basename(a.file));

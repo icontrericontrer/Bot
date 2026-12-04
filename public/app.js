@@ -1054,7 +1054,7 @@
     $('#histSearch').addEventListener('input', (e) => { q = e.target.value; drawHist(); });
     $('#driveBtn').addEventListener('click', driveSheet);
     drawHist();
-    drawCandidates('pendiente');
+    if (isAdmin()) drawCandidates('pendiente'); else $('#candCard')?.remove();
   }
 
   // ---------- "Posibles respuestas" (emails without quote code) ----------

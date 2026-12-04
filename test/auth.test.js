@@ -93,3 +93,35 @@ test('usuarios: registro, aprobación del admin, permisos y firma', async () => 
   assert.equal((await admin('/quotes')).status, 401);
   assert.equal((await admin('/auth/login', 'POST', { email: 'icontreras@rla-latam.com', password: 'nueva-clave-9' })).data.user.name, 'Ignacio');
 });
+
+test('posibles respuestas de la casilla: solo el administrador', async () => {
+  const inbox = require('../src/inbox');
+  const admin = client();
+  await admin('/auth/login', 'POST', { email: 'icontreras@rla-latam.com', password: 'nueva-clave-9' });
+  const sup = (await admin('/suppliers', 'POST', { company: 'Luces SpA', email: 'ventas@luces.cl', equipment_types: ['Iluminación'] })).data;
+  const q = (await admin('/quotes', 'POST', { items: [{ type: 'Iluminación', quantity: 4 }], event_name: 'Gala', supplier_ids: [sup.id], send_whatsapp: false })).data.quote;
+  const raw = Buffer.from(['From: Ventas <ventas@luces.cl>', 'To: ignacio@legadocondor.cl', 'Subject: Propuesta iluminación Gala',
+    'Message-ID: <cand1@luces.cl>', 'Date: Mon, 07 Dec 2026 10:15:00 -0300', 'MIME-Version: 1.0', 'Content-Type: text/plain; charset=utf-8', '',
+    'Hola, nuestra cotización para la Gala es $800.000 + IVA'].join('\r\n'));
+  const r = await inbox.processRaw(raw, { ownAddress: 'ignacio@legadocondor.cl' });
+  assert.equal(r.status, 'candidate');
+
+  // usuario normal
+  const reg = client();
+  await reg('/auth/register', 'POST', { name: 'José Landaeta', email: 'jose@rla-latam.com', password: 'jose-segura-1' });
+  const jose = (await admin('/users')).data.find((u) => u.email === 'jose@rla-latam.com');
+  await admin(`/users/${jose.id}`, 'PUT', { status: 'activo' });
+  await reg('/auth/login', 'POST', { email: 'jose@rla-latam.com', password: 'jose-segura-1' });
+  assert.equal((await reg('/inbox')).data.pending, 0);
+  assert.equal((await reg('/inbox/candidates')).status, 403);
+  assert.equal((await reg(`/replies/${r.replyId}/discard`, 'POST')).status, 403);
+  assert.equal((await reg(`/replies/${r.replyId}/assign`, 'POST', { quote_id: q.id, supplier_id: sup.id })).status, 403);
+
+  // el admin sí lo ve y lo asigna; desde ahí el equipo lo ve dentro de la cotización
+  assert.equal((await admin('/inbox')).data.pending, 1);
+  assert.equal((await admin('/inbox/candidates')).data.rows.length, 1);
+  assert.equal((await admin(`/replies/${r.replyId}/assign`, 'POST', { quote_id: q.id, supplier_id: sup.id })).status, 200);
+  const seen = (await reg(`/quotes/${q.id}`)).data;
+  assert.equal(seen.replies.length, 1);
+  assert.equal(seen.suppliers[0].price, '$800.000 + IVA');
+});

@@ -227,8 +227,8 @@ vez entra con ese correo y la contraseña de `APP_PASSWORD` (puede cambiarla en 
 - Cualquier persona puede **crear su cuenta** desde la pantalla de entrada; queda *por aprobar* y el administrador recibe un correo.
 - El administrador, en *Inicio → 👥 Usuarios*: aprueba o rechaza, desactiva, asigna una contraseña nueva, da o quita permisos de
   administrador, o crea usuarios directamente.
-- Los usuarios pueden hacer todo lo de cotizaciones (crear, enviar, registrar precios, asignar, cancelar, revisar respuestas) y
-  proveedores. Solo el administrador ve usuarios y avisos y puede borrar cotizaciones del historial.
+- Los usuarios pueden hacer todo lo de cotizaciones (crear, enviar, registrar precios, asignar, cancelar, ver las respuestas de cada cotización) y
+  proveedores. Solo el administrador ve usuarios, avisos y las *Posibles respuestas* (correos de la casilla sin número de cotización), y puede borrar cotizaciones del historial.
 - Cada cotización guarda quién la creó y quién la asignó/canceló (también en la hoja de Drive). Los correos a proveedores
   salen desde la casilla de la empresa pero **firmados con el nombre y teléfono de quien creó la cotización**, y esa persona
   recibe una copia oculta.
