@@ -19,6 +19,7 @@ const inbox = require('./inbox');
 const alerts = require('./alerts');
 const drive = require('./drive');
 const auth = require('./auth');
+const mail = require('./mailaccounts');
 
 auth.bootstrapAdmin();
 
@@ -53,6 +54,22 @@ app.post('/drive-export/ack', (req, res) => {
 app.use(express.static(path.join(__dirname, '..', 'public')));
 app.use('/api', auth.router);
 app.use('/api', auth.requireUser);
+// "Solo ver" users: everything is read-only
+app.use('/api', (req, res, next) => {
+  if (req.user.role === 'lector' && req.method !== 'GET') return res.status(403).json({ error: 'Tu usuario es de solo lectura' });
+  next();
+});
+
+// Unclassified emails ("posibles respuestas"): those of the company mailbox only for the administrator,
+// those of a personal mailbox only for its owner.
+const CAND_SCOPE = "(r.mailbox_user_id = ? OR (r.mailbox_user_id IS NULL AND ? = 'admin'))";
+const canSeeEmail = (user, r) => r.state === 'asignada' || (r.mailbox_user_id ? r.mailbox_user_id === user.id : user.role === 'admin');
+function ownCandidate(req, res, next) {
+  const r = db.prepare('SELECT * FROM replies WHERE id = ?').get(req.params.id);
+  if (!r) return res.status(404).json({ error: 'Correo no encontrado' });
+  if (!canSeeEmail(req.user, r) || r.state === 'asignada') return res.status(403).json({ error: 'No puedes ver este correo' });
+  next();
+}
 
 // Any successful change made in the app → update the Excel in Google Drive (debounced)
 app.use('/api', (req, res, next) => {
@@ -115,13 +132,26 @@ function bad(message, status = 400) {
 async function notify(quote, supplier, kind, channels = { email: true, whatsapp: true }) {
   const qs = quote.suppliers?.find((s) => s.supplier_id === supplier.id);
   const tpl = msg.TEMPLATES[kind](quote, supplier, qs);
-  tpl.bcc = quote.created_by_email || ''; // the person who made the quote gets a copy
+  // quotes created by a "cotizador" with a connected mailbox are sent from that mailbox
+  const account = mail.accountFor(quote.created_by);
+  tpl.bcc = account ? '' : quote.created_by_email || ''; // otherwise the person who made the quote gets a copy
   const log = db.prepare(
     'INSERT INTO messages (quote_id, supplier_id, channel, kind, recipient, subject, status, error) VALUES (?,?,?,?,?,?,?,?)'
   );
   const results = {};
   if (channels.email) {
-    const r = await msg.sendEmail(supplier.email, tpl);
+    let r = await msg.sendEmail(supplier.email, { ...tpl, account });
+    if (account && r.status === 'error') {
+      // the personal mailbox failed: send it from the company mailbox so the supplier still gets it
+      const auth = /535|534|auth|credentials|password|login/i.test(r.error || '');
+      if (auth) mail.markError(account.userId, 'El correo rechazó la contraseña al enviar');
+      alerts.alert(`email-personal:${account.userId}`, `No se pudo enviar desde el correo de ${account.name} (${account.email})`,
+        `${quote.code} – ${tpl.subject}\nPara: ${supplier.email}\nError: ${r.error}\n\nSe envió desde la casilla de la empresa. ` +
+        'El usuario puede volver a conectar su correo en Inicio → Mi cuenta → Mi correo.', { level: 'warning', throttleMinutes: 120 }).catch(() => {});
+      const personalError = r.error;
+      r = await msg.sendEmail(supplier.email, { ...tpl, bcc: quote.created_by_email || '' });
+      if (r.status !== 'error') r.error = `No salió desde ${account.email} (${personalError.slice(0, 120)}); se envió desde la casilla de la empresa`;
+    }
     log.run(quote.id, supplier.id, 'email', kind, supplier.email || '', tpl.subject, r.status, r.error || null);
     results.email = r;
     if (r.status === 'error') {
@@ -151,6 +181,8 @@ app.get('/api/config', (req, res) => {
     appName: APP_NAME,
     company: process.env.COMPANY_NAME || APP_NAME,
     driveConfigured: !!drive.driveMode(),
+    mailPresets: Object.fromEntries(Object.entries(mail.PRESETS).map(([k, v]) => [k, v.label])),
+    companyMailbox: process.env.SMTP_USER || '',
     emailConfigured: msg.emailConfigured(),
     whatsappConfigured: msg.whatsappConfigured(),
     inboxConfigured: inbox.inboxConfigured(),
@@ -295,7 +327,8 @@ async function createAndSendQuote(b, user) {
         String(b.notes || ''), JSON.stringify(items), user?.id || null
       );
     const qid = Number(r.lastInsertRowid);
-    db.prepare('UPDATE quotes SET code = ? WHERE id = ?').run('COT-' + String(qid).padStart(4, '0'), qid);
+    db.prepare('UPDATE quotes SET code = ?, sent_from = ? WHERE id = ?')
+      .run('COT-' + String(qid).padStart(4, '0'), mail.accountFor(user?.id)?.email || process.env.SMTP_USER || null, qid);
     const ins = db.prepare('INSERT INTO quote_suppliers (quote_id, supplier_id) VALUES (?, ?)');
     for (const s of suppliers) ins.run(qid, s.id);
     return qid;
@@ -495,31 +528,32 @@ app.get('/api/excel/historial', asyncH(async (req, res) => {
 app.get('/api/inbox', (req, res) => {
   const unmatched = db.prepare("SELECT COUNT(*) AS n FROM replies WHERE supplier_id IS NULL AND state = 'asignada'").get().n;
   // unclassified emails from the company mailbox are only for the administrator
-  const pending = req.user.role === 'admin' ? db.prepare("SELECT COUNT(*) AS n FROM replies WHERE state = 'pendiente'").get().n : 0;
+  const pending = db.prepare(`SELECT COUNT(*) AS n FROM replies r WHERE r.state = 'pendiente' AND ${CAND_SCOPE}`).get(req.user.id ?? -1, req.user.role).n;
   res.json({ configured: inbox.inboxConfigured(), last: inbox.lastCheck(), unmatched, pending });
 });
 app.post('/api/inbox/check', asyncH(async (req, res) => {
   const r = await inbox.checkInbox();
-  res.json(req.user.role === 'admin' ? r : { ...r, candidates: 0 });
+  // only report the new unclassified emails this user is allowed to see
+  const visible = db.prepare(`SELECT COUNT(*) AS n FROM replies r WHERE r.state = 'pendiente' AND ${CAND_SCOPE}`).get(req.user.id ?? -1, req.user.role).n;
+  res.json({ ...r, candidates: r.candidates ? Math.min(r.candidates, visible) : 0 });
 }));
 app.put('/api/replies/:id', asyncH((req, res) => {
   // assign an unmatched reply (already linked to a quote) to one of its suppliers
   const r = db.prepare('SELECT * FROM replies WHERE id = ?').get(req.params.id);
   if (!r) throw bad('Respuesta no encontrada', 404);
-  if (r.state !== 'asignada' && req.user.role !== 'admin') throw bad('Solo el administrador puede asignar este correo', 403);
+  if (!canSeeEmail(req.user, r)) throw bad('No puedes asignar este correo', 403);
   inbox.assignReply(r.id, r.quote_id, Number(req.body?.supplier_id));
   res.json(getQuote(r.quote_id));
 }));
 
-// "Posibles respuestas": emails without the quote code that look like supplier replies — administrator only
-app.use('/api/inbox/candidates', auth.requireAdmin);
+// "Posibles respuestas": emails without the quote code that look like supplier replies
 app.get('/api/inbox/candidates', (req, res) => {
   const state = req.query.state === 'descartada' ? 'descartada' : 'pendiente';
   const rows = db.prepare(
     `SELECT r.*, q.code AS suggested_code, q.event_name AS suggested_event, s.company AS suggested_company
      FROM replies r LEFT JOIN quotes q ON q.id = r.suggested_quote_id LEFT JOIN suppliers s ON s.id = r.suggested_supplier_id
-     WHERE r.state = ? ORDER BY r.received_at DESC LIMIT 200`
-  ).all(state).map((r) => ({ ...r, attachments: JSON.parse(r.attachments || '[]') }));
+     WHERE r.state = ? AND ${CAND_SCOPE} ORDER BY r.received_at DESC LIMIT 200`
+  ).all(state, req.user.id ?? -1, req.user.role).map((r) => ({ ...r, attachments: JSON.parse(r.attachments || '[]') }));
   const quotes = db.prepare(
     "SELECT id, code, event_name, status FROM quotes ORDER BY (status = 'en_espera') DESC, id DESC LIMIT 300"
   ).all().map((q) => ({
@@ -528,7 +562,7 @@ app.get('/api/inbox/candidates', (req, res) => {
   }));
   res.json({ rows, quotes });
 });
-app.post('/api/replies/:id/assign', auth.requireAdmin, asyncH((req, res) => {
+app.post('/api/replies/:id/assign', ownCandidate, asyncH((req, res) => {
   const quoteId = Number(req.body?.quote_id);
   const supplierId = Number(req.body?.supplier_id) || null;
   inbox.assignReply(Number(req.params.id), quoteId, supplierId);
@@ -539,9 +573,9 @@ const setReplyState = (from, to) => (req, res) => {
   if (!r.changes) return res.status(404).json({ error: 'Correo no encontrado' });
   res.json({ ok: true });
 };
-app.post('/api/replies/:id/discard', auth.requireAdmin, setReplyState(['pendiente'], 'descartada'));
-app.post('/api/replies/:id/restore', auth.requireAdmin, setReplyState(['descartada'], 'pendiente'));
-app.delete('/api/replies/:id', auth.requireAdmin, (req, res) => {
+app.post('/api/replies/:id/discard', ownCandidate, setReplyState(['pendiente'], 'descartada'));
+app.post('/api/replies/:id/restore', ownCandidate, setReplyState(['descartada'], 'pendiente'));
+app.delete('/api/replies/:id', ownCandidate, (req, res) => {
   const id = Number(req.params.id);
   const r = db.prepare("DELETE FROM replies WHERE id = ? AND state = 'descartada'").run(id);
   if (!r.changes) return res.status(400).json({ error: 'Solo se pueden eliminar correos descartados' });
@@ -549,8 +583,8 @@ app.delete('/api/replies/:id', auth.requireAdmin, (req, res) => {
   res.json({ ok: true });
 });
 app.get('/api/replies/:id/files/:i', (req, res) => {
-  const r = db.prepare('SELECT attachments, state FROM replies WHERE id = ?').get(req.params.id);
-  if (r && r.state !== 'asignada' && req.user.role !== 'admin') return res.status(403).json({ error: 'Solo el administrador puede ver este correo' });
+  const r = db.prepare('SELECT attachments, state, mailbox_user_id FROM replies WHERE id = ?').get(req.params.id);
+  if (r && !canSeeEmail(req.user, r)) return res.status(403).json({ error: 'No puedes ver este correo' });
   const a = r && JSON.parse(r.attachments || '[]')[Number(req.params.i)];
   if (!a) return res.status(404).json({ error: 'Adjunto no encontrado' });
   const file = path.join(inbox.ATTACH_DIR, String(Number(req.params.id)), path.basename(a.file));

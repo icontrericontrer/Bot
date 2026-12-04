@@ -193,8 +193,27 @@ const TEMPLATES = {
 };
 
 // ---------- senders ----------
-async function sendEmail(to, { subject, html, text, isAlert = false, bcc = '' }) {
+const personal = new Map();
+function accountTransport(acc) {
+  const k = `${acc.userId}|${acc.version}`;
+  if (!personal.has(k)) personal.set(k, nodemailer.createTransport(acc.smtp));
+  return personal.get(k);
+}
+
+async function sendEmail(to, { subject, html, text, isAlert = false, bcc = '', account = null }) {
   if (!to) return { status: 'omitido', error: 'Proveedor sin email' };
+  if (account) {
+    // personal mailbox of the user who created the quote
+    try {
+      await accountTransport(account).sendMail({
+        from: { name: account.name, address: account.email }, to, subject, html, text,
+        bcc: [...new Set([process.env.MAIL_BCC, bcc].filter(Boolean))].join(', ') || undefined,
+      });
+      return { status: 'enviado', from: account.email };
+    } catch (e) {
+      return { status: 'error', error: e.message, from: account.email };
+    }
+  }
   const t = getTransporter();
   if (!t) {
     console.log(`[email simulado] -> ${to} | ${subject}`);

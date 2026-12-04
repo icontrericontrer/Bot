@@ -4,6 +4,7 @@ const path = require('node:path');
 const { simpleParser } = require('mailparser');
 const { db, DATA_DIR, getSetting, setSetting } = require('./db');
 const alerts = require('./alerts');
+const mail = require('./mailaccounts');
 
 const ATTACH_DIR = path.join(DATA_DIR, 'adjuntos');
 
@@ -278,12 +279,15 @@ function ownAddressIsSupplierReply(parsed, fromAddr) {
 /**
  * Process one raw RFC822 message. Returns { status: 'saved' | 'candidate' | 'bounce' | 'ignored' | 'duplicate', ... }
  */
-async function processRaw(raw, { ownAddress = cfg().user } = {}) {
+async function processRaw(raw, { ownAddress = cfg().user, mailboxUserId = null } = {}) {
   const parsed = await simpleParser(raw);
   const from = parsed.from?.value?.[0] || {};
   const fromAddr = String(from.address || '').toLowerCase();
   if (!fromAddr) return { status: 'ignored', reason: 'sin remitente' };
-  if (ownAddress && fromAddr === ownAddress.toLowerCase() && !ownAddressIsSupplierReply(parsed, fromAddr)) {
+  // our own messages (company or personal mailboxes connected to the app) are not supplier replies
+  const own = mail.ownAddresses();
+  if (ownAddress) own.add(ownAddress.toLowerCase());
+  if (own.has(fromAddr) && !ownAddressIsSupplierReply(parsed, fromAddr)) {
     return { status: 'ignored', reason: 'enviado por nosotros' };
   }
   if (isBounce(parsed, fromAddr)) return handleBounce(parsed, raw);
@@ -302,13 +306,13 @@ async function processRaw(raw, { ownAddress = cfg().user } = {}) {
   const quote = code ? db.prepare('SELECT id, status FROM quotes WHERE upper(code) = ?').get(code.toUpperCase()) : null;
   const insert = db.prepare(
     `INSERT INTO replies (quote_id, supplier_id, message_id, from_addr, from_name, subject, body, price_detected, received_at,
-       state, score, reason, suggested_quote_id, suggested_supplier_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+       state, score, reason, suggested_quote_id, suggested_supplier_id, mailbox_user_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
   );
 
   if (quote) {
     // clear case: the reply carries the quote code
     const supplierId = findSupplier(fromAddr, quote.id);
-    const r = insert.run(quote.id, supplierId, messageId, fromAddr, from.name || '', subject, body, price, receivedAt, 'asignada', null, `Código ${code.toUpperCase()}`, null, null);
+    const r = insert.run(quote.id, supplierId, messageId, fromAddr, from.name || '', subject, body, price, receivedAt, 'asignada', null, `Código ${code.toUpperCase()}`, null, null, mailboxUserId);
     const replyId = Number(r.lastInsertRowid);
     saveAttachments(replyId, parsed);
     if (supplierId) markResponded(quote.id, supplierId, receivedAt, price, body);
@@ -327,7 +331,7 @@ async function processRaw(raw, { ownAddress = cfg().user } = {}) {
     return { status: 'ignored', reason: 'no parece respuesta a una cotización', score: c.score };
   }
   const r = insert.run(null, null, messageId, fromAddr, from.name || '', subject, body, price, receivedAt,
-    'pendiente', c.score, c.reasons.join(' · '), c.quoteId, c.supplierId);
+    'pendiente', c.score, c.reasons.join(' · '), c.quoteId, c.supplierId, mailboxUserId);
   const replyId = Number(r.lastInsertRowid);
   saveAttachments(replyId, parsed);
   return { status: 'candidate', replyId, score: c.score, suggestedQuoteId: c.quoteId, suggestedSupplierId: c.supplierId, price };
@@ -346,73 +350,98 @@ function assignReply(replyId, quoteId, supplierId) {
   if (supplierId) markResponded(quoteId, supplierId, r.received_at, r.price_detected, r.body);
 }
 
-// ---------- IMAP polling ----------
+// ---------- IMAP polling (company mailbox + personal mailboxes of "cotizadores") ----------
 let running = null;
 let lastResult = null;
+
+function mailboxes() {
+  const list = [];
+  const c = cfg();
+  if (inboxConfigured()) list.push({ key: '', label: c.user, host: c.host, port: c.port, user: c.user, pass: c.pass, mailbox: c.mailbox, userId: null });
+  for (const a of mail.mailboxesToRead()) {
+    list.push({ key: `:u${a.userId}`, label: a.email, host: a.imap.host, port: a.imap.port, user: a.email, pass: a.imap.pass, mailbox: 'INBOX', userId: a.userId });
+  }
+  return list;
+}
+
+async function checkMailbox(b, summary) {
+  const { ImapFlow } = require('imapflow');
+  const client = new ImapFlow({ host: b.host, port: b.port, secure: true, auth: { user: b.user, pass: b.pass }, logger: false });
+  await client.connect();
+  const lock = await client.getMailboxLock(b.mailbox);
+  try {
+    const validity = String(client.mailbox.uidValidity);
+    let lastUid = getSetting('imap_uidvalidity' + b.key) === validity ? Number(getSetting('imap_last_uid' + b.key) || 0) : 0;
+    // first run: company mailbox looks at the last 30 days; a personal mailbox only from when it was connected
+    const sinceSetting = b.userId ? getSetting('imap_since' + b.key) : null;
+    const since = sinceSetting ? new Date(sinceSetting) : new Date(Date.now() - 30 * 864e5);
+    const uids = (await client.search(lastUid ? { uid: `${lastUid + 1}:*` } : { since }, { uid: true })) || [];
+    const fresh = uids.filter((u) => u > lastUid);
+    const wanted = [];
+    const supplierEmails = new Set(db.prepare("SELECT lower(email) AS e FROM suppliers WHERE email <> ''").all().map((r) => r.e));
+    const supplierDomains = new Set([...supplierEmails].map((e) => e.split('@')[1]).filter((d) => d && !PUBLIC_DOMAINS.test(d)));
+    if (fresh.length) {
+      for await (const msg of client.fetch(fresh.join(','), { envelope: true, uid: true, size: true, headers: ['list-id', 'list-unsubscribe', 'precedence'] }, { uid: true })) {
+        summary.scanned++;
+        const fromAddr = String(msg.envelope?.from?.[0]?.address || '').toLowerCase();
+        const known = CODE_RE.test(msg.envelope?.subject || '') || supplierEmails.has(fromAddr) ||
+          supplierDomains.has(fromAddr.split('@')[1]) || /mailer-daemon|postmaster/.test(fromAddr);
+        const bulk = /list-id|list-unsubscribe|precedence:\s*(bulk|list|junk)/i.test(msg.headers ? msg.headers.toString() : '');
+        if (known || (fromAddr !== b.user.toLowerCase() && !bulk && (msg.size || 0) < 20 * 1024 * 1024)) wanted.push(msg.uid);
+        lastUid = Math.max(lastUid, msg.uid);
+      }
+    }
+    for (const uid of wanted) {
+      const m = await client.fetchOne(String(uid), { source: true }, { uid: true });
+      try {
+        const r = await processRaw(m.source, { ownAddress: b.user, mailboxUserId: b.userId });
+        if (r.status === 'saved') summary.saved++;
+        else if (r.status === 'candidate') summary.candidates = (summary.candidates || 0) + 1;
+        else if (r.status === 'bounce') summary.bounces = (summary.bounces || 0) + 1;
+        else summary.ignored++;
+      } catch (e) {
+        console.error('[bandeja] error procesando mensaje', uid, e.message);
+      }
+    }
+    setSetting('imap_uidvalidity' + b.key, validity);
+    setSetting('imap_last_uid' + b.key, lastUid);
+  } finally {
+    lock.release();
+  }
+  await client.logout().catch(() => {});
+}
 
 async function checkInbox() {
   if (running) return running;
   running = (async () => {
-    const c = cfg();
-    if (!inboxConfigured()) return (lastResult = { ok: false, error: 'Bandeja no configurada (falta IMAP/SMTP usuario o contraseña)', at: new Date().toISOString() });
-    const { ImapFlow } = require('imapflow');
-    const client = new ImapFlow({ host: c.host, port: c.port, secure: true, auth: { user: c.user, pass: c.pass }, logger: false });
-    const summary = { ok: true, scanned: 0, saved: 0, ignored: 0, at: new Date().toISOString() };
-    try {
-      await client.connect();
-      const lock = await client.getMailboxLock(c.mailbox);
+    const boxes = mailboxes();
+    if (!boxes.length) return (lastResult = { ok: false, error: 'Bandeja no configurada (falta IMAP/SMTP usuario o contraseña)', at: new Date().toISOString() });
+    const summary = { ok: true, scanned: 0, saved: 0, ignored: 0, at: new Date().toISOString(), boxes: [] };
+    for (const b of boxes) {
+      let error = null;
       try {
-        const validity = String(client.mailbox.uidValidity);
-        let lastUid = getSetting('imap_uidvalidity') === validity ? Number(getSetting('imap_last_uid') || 0) : 0;
-        // first run: only look at the last 30 days
-        const since = new Date(Date.now() - 30 * 864e5);
-        const uids = (await client.search(lastUid ? { uid: `${lastUid + 1}:*` } : { since }, { uid: true })) || [];
-        const fresh = uids.filter((u) => u > lastUid);
-        const wanted = [];
-        const supplierEmails = new Set(db.prepare("SELECT lower(email) AS e FROM suppliers WHERE email <> ''").all().map((r) => r.e));
-        const supplierDomains = new Set([...supplierEmails].map((e) => e.split('@')[1]).filter((d) => d && !PUBLIC_DOMAINS.test(d)));
-        if (fresh.length) {
-          for await (const msg of client.fetch(fresh.join(','), { envelope: true, uid: true, size: true, headers: ['list-id', 'list-unsubscribe', 'precedence'] }, { uid: true })) {
-            summary.scanned++;
-            const fromAddr = String(msg.envelope?.from?.[0]?.address || '').toLowerCase();
-            const known = CODE_RE.test(msg.envelope?.subject || '') || supplierEmails.has(fromAddr) ||
-              supplierDomains.has(fromAddr.split('@')[1]) || /mailer-daemon|postmaster/.test(fromAddr);
-            const bulk = /list-id|list-unsubscribe|precedence:\s*(bulk|list|junk)/i.test(msg.headers ? msg.headers.toString() : '');
-            if (known || (fromAddr !== c.user.toLowerCase() && !bulk && (msg.size || 0) < 20 * 1024 * 1024)) wanted.push(msg.uid);
-            lastUid = Math.max(lastUid, msg.uid);
-          }
-        }
-        for (const uid of wanted) {
-          const m = await client.fetchOne(String(uid), { source: true }, { uid: true });
-          try {
-            const r = await processRaw(m.source, { ownAddress: c.user });
-            if (r.status === 'saved') summary.saved++;
-            else if (r.status === 'candidate') summary.candidates = (summary.candidates || 0) + 1;
-            else if (r.status === 'bounce') summary.bounces = (summary.bounces || 0) + 1;
-            else summary.ignored++;
-          } catch (e) {
-            console.error('[bandeja] error procesando mensaje', uid, e.message);
-          }
-        }
-        setSetting('imap_uidvalidity', validity);
-        setSetting('imap_last_uid', lastUid);
-      } finally {
-        lock.release();
+        await checkMailbox(b, summary);
+      } catch (e) {
+        error = /auth|credentials|invalid/i.test(e.message + (e.responseText || ''))
+          ? 'No se pudo entrar al correo: revisa la contraseña de aplicación'
+          : e.message;
       }
-      await client.logout();
-    } catch (e) {
-      summary.ok = false;
-      summary.error = /auth|credentials|invalid/i.test(e.message + (e.responseText || ''))
-        ? 'No se pudo entrar al correo: revisa la contraseña de aplicación'
-        : e.message;
-      try { client.close(); } catch (_) {}
-    }
-    // alert only after several consecutive failures (avoid noise from a transient network error)
-    const fails = summary.ok ? 0 : Number(getSetting('inbox_failures') || 0) + 1;
-    setSetting('inbox_failures', fails);
-    if (fails === 3) {
-      alerts.alert('bandeja', 'La app no puede leer las respuestas del correo',
-        `Falló ${fails} veces seguidas.\nError: ${summary.error}\n\nMientras tanto las respuestas de proveedores no se registran solas.`).catch(() => {});
+      summary.boxes.push({ mailbox: b.label, ok: !error, error });
+      // alert only after several consecutive failures (avoid noise from a transient network error)
+      const fails = error ? Number(getSetting('inbox_failures' + b.key) || 0) + 1 : 0;
+      setSetting('inbox_failures' + b.key, fails);
+      if (b.userId) {
+        if (error && fails >= 3) mail.markError(b.userId, error);
+        if (!error) mail.markOk(b.userId);
+      } else if (error) {
+        summary.ok = false;
+        summary.error = error;
+      }
+      if (fails === 3) {
+        alerts.alert('bandeja' + b.key, `La app no puede leer las respuestas del correo ${b.label}`,
+          `Falló ${fails} veces seguidas.\nError: ${error}\n\nMientras tanto las respuestas de proveedores que lleguen a ese correo no se registran solas.` +
+          (b.userId ? '\nEl usuario puede volver a conectarlo en Inicio → Mi cuenta → Mi correo.' : '')).catch(() => {});
+      }
     }
     setSetting('inbox_last_check', JSON.stringify(summary));
     if (summary.saved) console.log(`[bandeja] ${summary.saved} respuesta(s) nueva(s)`);
@@ -427,11 +456,11 @@ function lastCheck() {
 }
 
 function startPolling() {
-  if (!inboxConfigured()) return;
+  // always poll: personal mailboxes can be connected at any time
   const ms = cfg().minutes * 60000;
   setTimeout(() => checkInbox().catch(() => {}), 5000);
-  setInterval(() => checkInbox().catch(() => {}), ms).unref();
-  console.log(`📥 Revisando respuestas de proveedores cada ${cfg().minutes} min en ${cfg().user}`);
+  setInterval(() => { if (mailboxes().length) checkInbox().catch(() => {}); }, ms).unref();
+  console.log(`📥 Revisando respuestas de proveedores cada ${cfg().minutes} min${inboxConfigured() ? ' en ' + cfg().user : ''} (+ correos personales conectados)`);
 }
 
 module.exports = { assignReply, markResponded, scoreCandidate, processRaw, checkInbox, startPolling, lastCheck, inboxConfigured, extractPrice, stripQuoted, ATTACH_DIR };

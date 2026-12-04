@@ -23,6 +23,16 @@
 
   let me = null; // logged-in user
   const isAdmin = () => me?.role === 'admin';
+  const canEdit = () => me?.role !== 'lector';
+  const canConnectMail = () => ['admin', 'cotizador'].includes(me?.role);
+  const ROLE = { admin: 'Administrador', cotizador: 'Cotizador', usuario: 'Usuario', lector: 'Solo ver' };
+  const ROLE_HELP = {
+    admin: 'Todo, más usuarios, avisos y borrar cotizaciones',
+    cotizador: 'Cotiza y asigna; puede conectar su correo para enviar desde él',
+    usuario: 'Cotiza y asigna; los correos salen desde la casilla de la empresa',
+    lector: 'Solo mira: Panel, Status, proveedores e historial',
+  };
+  const roleOptions = (sel) => Object.entries(ROLE).map(([k, v]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${v}</option>`).join('');
 
   let toastTimer;
   function toast(text, isErr = false) {
@@ -118,7 +128,10 @@
       <div class="kpis" id="homeKpis"></div>
       <div class="card user-card">
         <div class="who"><span class="avatar">${esc((me?.name || '?').trim().charAt(0).toUpperCase())}</span>
-          <span><strong>${esc(me?.name || '')}</strong><small>${esc(me?.email || '')} · ${isAdmin() ? 'Administrador' : 'Usuario'}</small></span></div>
+          <span><strong>${esc(me?.name || '')}</strong><small>${esc(me?.email || '')} · ${ROLE[me?.role] || ''}</small></span></div>
+        ${canConnectMail() ? (me.mail_email
+          ? `<p class="small" style="margin:10px 0 0">${me.mail_status === 'error' ? '⚠️' : '📧'} Tus cotizaciones salen desde <b>${esc(me.mail_email)}</b>${me.mail_status === 'error' ? ' — <span style="color:var(--bad)">hay un problema con la conexión, revísala</span>' : ''}</p>`
+          : `<button type="button" class="btn small primary block" id="mailBtnHome" style="margin-top:10px">📧 Conectar mi correo para enviar cotizaciones</button>`) : ''}
         <div class="btn-row" style="margin-top:10px">
           <button type="button" class="btn small" id="accountBtn">👤 Mi cuenta</button>
           <button type="button" class="btn small" id="logoutBtn">Cerrar sesión</button>
@@ -129,6 +142,7 @@
         </div>` : ''}
       </div>`;
     $('#accountBtn').addEventListener('click', accountSheet);
+    $('#mailBtnHome')?.addEventListener('click', mailSheet);
     $('#logoutBtn').addEventListener('click', async () => {
       if (!confirm('¿Cerrar sesión?')) return;
       await api('/auth/logout', { method: 'POST' }).catch(() => {});
@@ -206,6 +220,7 @@
 
   function startApp() {
     document.body.classList.remove('auth-mode');
+    document.body.classList.toggle('ro', !canEdit());
     refreshBadge();
     if (!location.hash) history.replaceState(null, '', '#/');
     route();
@@ -218,6 +233,15 @@
         <div class="field"><label for="m_name">Nombre (aparece en la firma de los correos)</label><input id="m_name" value="${esc(me.name)}" required></div>
         <div class="field"><label for="m_phone">Teléfono</label><input type="tel" id="m_phone" value="${esc(me.phone || '')}"></div>
         <div class="field"><label>Correo</label><input value="${esc(me.email)}" disabled></div>
+        <div class="field"><label>Tipo de usuario</label><input value="${esc(ROLE[me.role] || me.role)}" disabled></div>
+        ${canConnectMail() ? `<div class="mail-box">
+          <strong>📧 Mi correo para enviar cotizaciones</strong>
+          ${me.mail_email ? `<p class="small" style="margin:6px 0">${me.mail_status === 'error' ? `⚠️ <span style="color:var(--bad)">${esc(me.mail_error || 'Problema de conexión')}</span>` : '✅ Conectado'}: <b>${esc(me.mail_email)}</b></p>
+            <label class="toggle ${me.mail_read_inbox ? 'checked' : ''}" style="margin:6px 0"><input type="checkbox" id="m_read" ${me.mail_read_inbox ? 'checked' : ''}><span class="t"><strong>Leer respuestas de este correo</strong><small>La app revisa tu bandeja y registra las respuestas de proveedores</small></span></label>
+            <div class="btn-row"><button type="button" class="btn small" id="mailTest">Enviarme una prueba</button><button type="button" class="btn small" id="mailEdit">Cambiar</button><button type="button" class="btn small danger" id="mailOff">Desconectar</button></div>`
+          : `<p class="small muted" style="margin:6px 0">Ahora tus cotizaciones salen desde ${esc(config.companyMailbox || 'la casilla de la empresa')}. Conecta tu correo para que salgan desde el tuyo.</p>
+            <button type="button" class="btn small primary" id="mailEdit">Conectar mi correo</button>`}
+        </div>` : ''}
         <details style="margin:8px 0 12px"><summary>Cambiar contraseña</summary>
           <div class="field" style="margin-top:8px"><label for="m_cur">Contraseña actual</label><input type="password" id="m_cur" autocomplete="current-password"></div>
           <div class="field"><label for="m_new">Nueva contraseña (mínimo 8)</label><input type="password" id="m_new" autocomplete="new-password" minlength="8"></div>
@@ -226,6 +250,22 @@
       </form>`,
     (sh) => {
       $('#accClose', sh).addEventListener('click', closeSheet);
+      $('#mailEdit', sh)?.addEventListener('click', mailSheet);
+      $('#mailOff', sh)?.addEventListener('click', async () => {
+        if (!confirm('¿Desconectar tu correo? Tus cotizaciones saldrán desde la casilla de la empresa y se borrará la contraseña guardada.')) return;
+        try { me = (await api('/auth/mail', { method: 'DELETE' })).user; toast('Correo desconectado'); accountSheet(); } catch (err) { toast(err.message, true); }
+      });
+      $('#mailTest', sh)?.addEventListener('click', async (e) => {
+        e.target.disabled = true;
+        try { const r = await api('/auth/mail/test', { method: 'POST' }); toast(`✓ Prueba enviada a ${r.to}. Revisa tu bandeja`); }
+        catch (err) { toast(err.message, true); }
+        e.target.disabled = false;
+      });
+      $('#m_read', sh)?.addEventListener('change', async (e) => {
+        e.target.closest('.toggle').classList.toggle('checked', e.target.checked);
+        try { me = (await api('/auth/mail', { method: 'PATCH', body: { read_inbox: e.target.checked } })).user; toast(e.target.checked ? 'Se leerán las respuestas de tu correo' : 'Ya no se leerá tu bandeja'); }
+        catch (err) { toast(err.message, true); }
+      });
       $('#accForm', sh).addEventListener('submit', async (e) => {
         e.preventDefault();
         const body = { name: $('#m_name', sh).value, phone: $('#m_phone', sh).value };
@@ -240,40 +280,107 @@
     });
   }
 
+  function mailSheet() {
+    const presets = config.mailPresets || { google: 'Google (Gmail / Google Workspace)', microsoft: 'Microsoft 365 / Outlook', otro: 'Otro' };
+    const guess = /gmail|googlemail/.test(me.email) ? 'google' : /outlook|hotmail|live\./.test(me.email) ? 'microsoft' : (me.mail_provider || 'google');
+    openSheet(`
+      <h3>📧 Conectar mi correo</h3>
+      <p class="muted small" style="margin-top:-6px">Las cotizaciones que crees saldrán desde tu correo, firmadas con tu nombre, y las respuestas de los proveedores llegarán a tu bandeja (la app también las lee).</p>
+      <form id="mailForm">
+        <div class="field"><label for="ml_prov">Tipo de correo</label><select id="ml_prov">${Object.entries(presets).map(([k, v]) => `<option value="${k}" ${k === guess ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></div>
+        <div class="field"><label for="ml_email">Tu correo</label><input type="email" id="ml_email" value="${esc(me.mail_email || me.email)}" required></div>
+        <div class="field"><label for="ml_pass">Contraseña de aplicación</label><input type="password" id="ml_pass" autocomplete="off" placeholder="xxxx xxxx xxxx xxxx" required></div>
+        <div class="notice info small" id="ml_help"></div>
+        <div id="ml_custom" hidden>
+          <div class="row"><div class="field"><label for="ml_smtp">Servidor de salida (SMTP)</label><input id="ml_smtp" placeholder="smtp.miempresa.cl"></div>
+            <div class="field" style="max-width:110px"><label for="ml_sport">Puerto</label><input type="number" id="ml_sport" value="465"></div></div>
+          <div class="row"><div class="field"><label for="ml_imap">Servidor de entrada (IMAP)</label><input id="ml_imap" placeholder="imap.miempresa.cl"></div>
+            <div class="field" style="max-width:110px"><label for="ml_iport">Puerto</label><input type="number" id="ml_iport" value="993"></div></div>
+        </div>
+        <label class="toggle checked"><input type="checkbox" id="ml_read" checked><span class="t"><strong>Leer respuestas de este correo</strong><small>Recomendado: así las respuestas de proveedores se registran solas</small></span></label>
+        <div class="btn-row" style="margin-top:12px"><button type="button" class="btn" id="mlBack">Volver</button><button type="submit" class="btn primary">Probar y conectar</button></div>
+      </form>`,
+    (sh) => {
+      const HELP = {
+        google: 'Google no permite usar tu contraseña normal. Crea una <b>contraseña de aplicación</b>: entra a <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">myaccount.google.com/apppasswords</a> con tu correo (necesitas tener activada la verificación en 2 pasos), ponle de nombre "Cotizador" y copia las 16 letras aquí.',
+        microsoft: 'Crea una <b>contraseña de aplicación</b> en <a href="https://account.microsoft.com/security" target="_blank" rel="noopener">account.microsoft.com/security</a> (requiere verificación en 2 pasos). En cuentas de empresa, el administrador de Microsoft 365 debe tener habilitado "SMTP autenticado" e IMAP.',
+        otro: 'Pide a quien administra tu correo los datos del servidor de salida (SMTP) y de entrada (IMAP). Usa una contraseña de aplicación si tu proveedor la ofrece.',
+      };
+      const sync = () => {
+        const p = $('#ml_prov', sh).value;
+        $('#ml_help', sh).innerHTML = HELP[p];
+        $('#ml_custom', sh).hidden = p !== 'otro';
+      };
+      sync();
+      $('#ml_prov', sh).addEventListener('change', sync);
+      $('#ml_read', sh).addEventListener('change', (e) => e.target.closest('.toggle').classList.toggle('checked', e.target.checked));
+      $('#mlBack', sh).addEventListener('click', accountSheet);
+      $('#mailForm', sh).addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const btn = $('#mailForm button[type=submit]', sh);
+        btn.disabled = true; btn.textContent = 'Probando…';
+        try {
+          me = (await api('/auth/mail', { method: 'PUT', body: {
+            provider: $('#ml_prov', sh).value, email: $('#ml_email', sh).value, password: $('#ml_pass', sh).value,
+            smtp_host: $('#ml_smtp', sh).value, smtp_port: $('#ml_sport', sh).value, imap_host: $('#ml_imap', sh).value, imap_port: $('#ml_iport', sh).value,
+            read_inbox: $('#ml_read', sh).checked,
+          } })).user;
+          toast(`✓ Conectado: tus cotizaciones saldrán desde ${me.mail_email}`);
+          accountSheet();
+          if (!location.hash || location.hash === '#/') renderHome();
+        } catch (err) {
+          toast(err.message, true);
+          btn.disabled = false; btn.textContent = 'Probar y conectar';
+        }
+      });
+    });
+  }
+
   async function usersSheet() {
     let list;
     try { list = await api('/users'); } catch (e) { return toast(e.message, true); }
     const ST = { activo: ['Activo', 'st-adjudicada'], pendiente: ['Por aprobar', 'st-en_espera'], bloqueado: ['Desactivado', 'st-cancelada'] };
     openSheet(`
       <h3>👥 Usuarios</h3>
-      <p class="muted small" style="margin-top:-6px">Cualquiera puede crear su cuenta desde la pantalla de inicio; tú decides quién entra. Los usuarios pueden cotizar, asignar y gestionar proveedores; solo el administrador ve esta lista y los avisos y puede borrar cotizaciones.</p>
+      <p class="muted small" style="margin-top:-6px">Cualquiera puede crear su cuenta desde la pantalla de entrada; tú decides quién entra y qué tipo de usuario es.</p>
+      <details class="small" style="margin-bottom:10px"><summary>¿Qué puede hacer cada tipo?</summary>
+        <ul style="margin:6px 0 0;padding-left:18px">${Object.keys(ROLE).map((k) => `<li><b>${ROLE[k]}:</b> ${ROLE_HELP[k]}</li>`).join('')}</ul></details>
       ${list.map((u) => `
         <div class="list-item user-row" data-uid="${u.id}">
           <div class="top"><strong>${esc(u.name)}${u.role === 'admin' ? ' ⭐' : ''}</strong><span class="status ${ST[u.status][1]}">${ST[u.status][0]}</span></div>
+          <div class="meta">${ROLE[u.role] || u.role}${u.mail_email ? ` · 📧 envía desde ${esc(u.mail_email)}${u.mail_status === 'error' ? ' ⚠️' : ''}` : ''}</div>
           <div class="meta">${esc(u.email)}${u.phone ? ' · ' + esc(u.phone) : ''}</div>
           <div class="meta">${u.quotes} cotizaci${u.quotes === 1 ? 'ón' : 'ones'} · ${u.last_login ? 'último ingreso ' + fmtDate(u.last_login.replace(' ', 'T') + 'Z') : 'nunca ha entrado'}</div>
           ${u.is_main_admin ? '<div class="meta">Administrador principal</div>' : `
+          <div class="field" style="margin:8px 0 0"><label>Tipo de usuario</label><select class="roleSel">${roleOptions(u.role)}</select></div>
           <div class="btn-row" style="margin-top:8px;flex-wrap:wrap">
             ${u.status === 'pendiente' ? '<button class="btn small primary" data-act="aprobar">✓ Aprobar</button><button class="btn small danger" data-act="rechazar">Rechazar</button>' : ''}
             ${u.status === 'activo' ? '<button class="btn small" data-act="desactivar">Desactivar</button>' : ''}
             ${u.status === 'bloqueado' ? '<button class="btn small" data-act="aprobar">Reactivar</button>' : ''}
-            ${u.status !== 'pendiente' ? `<button class="btn small" data-act="clave">🔑 Nueva contraseña</button>
-              <button class="btn small" data-act="rol">${u.role === 'admin' ? 'Quitar admin' : 'Hacer admin'}</button>` : ''}
+            ${u.status !== 'pendiente' ? '<button class="btn small" data-act="clave">🔑 Nueva contraseña</button>' : ''}
           </div>`}
         </div>`).join('')}
       <div class="btn-row" style="margin-top:12px"><button class="btn" id="usrClose">Cerrar</button><button class="btn primary" id="usrAdd">+ Agregar usuario</button></div>`,
     (sh) => {
       $('#usrClose', sh).addEventListener('click', () => { closeSheet(); if (!location.hash || location.hash === '#/') renderHome(); });
       $('#usrAdd', sh).addEventListener('click', addUserSheet);
+      // change the type right away for active / blocked users (pending ones take it when approved)
+      $$('.roleSel', sh).forEach((sel) => sel.addEventListener('change', async () => {
+        const row = sel.closest('[data-uid]');
+        const u = list.find((x) => x.id === Number(row.dataset.uid));
+        if (u.status === 'pendiente') return;
+        if (u.mail_email && !['admin', 'cotizador'].includes(sel.value) && !confirm(`${u.name} tiene su correo conectado. Como ${ROLE[sel.value]} se desconectará y sus cotizaciones saldrán desde la casilla de la empresa. ¿Continuar?`)) { sel.value = u.role; return; }
+        try { await api(`/users/${u.id}`, { method: 'PUT', body: { role: sel.value } }); toast(`${u.name} ahora es ${ROLE[sel.value]}`); usersSheet(); }
+        catch (err) { toast(err.message, true); sel.value = u.role; }
+      }));
       $$('[data-act]', sh).forEach((b) => b.addEventListener('click', async () => {
         const row = b.closest('[data-uid]');
         const u = list.find((x) => x.id === Number(row.dataset.uid));
         const act = b.dataset.act;
         try {
-          if (act === 'aprobar') { await api(`/users/${u.id}`, { method: 'PUT', body: { status: 'activo' } }); toast(`${u.name} ya puede entrar ✓`); }
+          if (act === 'aprobar') { await api(`/users/${u.id}`, { method: 'PUT', body: { status: 'activo', role: $('.roleSel', row).value } }); toast(`${u.name} ya puede entrar como ${ROLE[$('.roleSel', row).value]} ✓`); }
           if (act === 'desactivar') { if (!confirm(`¿Desactivar a ${u.name}? No podrá entrar (su historial se mantiene).`)) return; await api(`/users/${u.id}`, { method: 'PUT', body: { status: 'bloqueado' } }); toast('Desactivado'); }
           if (act === 'rechazar') { if (!confirm(`¿Rechazar la solicitud de ${u.name}?`)) return; await api(`/users/${u.id}`, { method: 'DELETE' }); toast('Solicitud rechazada'); }
-          if (act === 'rol') { await api(`/users/${u.id}`, { method: 'PUT', body: { role: u.role === 'admin' ? 'usuario' : 'admin' } }); toast('Permisos actualizados'); }
           if (act === 'clave') {
             const p = prompt(`Nueva contraseña para ${u.name} (mínimo 8 caracteres). Dísela a la persona; podrá cambiarla en "Mi cuenta".`);
             if (!p) return;
@@ -294,16 +401,15 @@
         <div class="field"><label for="nu_email">Correo</label><input type="email" id="nu_email" required></div>
         <div class="field"><label for="nu_phone">Teléfono</label><input type="tel" id="nu_phone"></div>
         <div class="field"><label for="nu_pass">Contraseña inicial (mínimo 8)</label><input id="nu_pass" minlength="8" required></div>
-        <label class="toggle"><input type="checkbox" id="nu_admin"><span class="t"><strong>Administrador</strong><small>Puede aprobar usuarios, ver avisos y borrar cotizaciones</small></span></label>
+        <div class="field"><label for="nu_role">Tipo de usuario</label><select id="nu_role">${roleOptions('usuario')}</select></div>
         <div class="btn-row" style="margin-top:12px"><button type="button" class="btn" id="nuBack">Volver</button><button type="submit" class="btn primary">Crear</button></div>
       </form>`,
     (sh) => {
       $('#nuBack', sh).addEventListener('click', usersSheet);
-      $('#nu_admin', sh).addEventListener('change', (e) => e.target.closest('.toggle').classList.toggle('checked', e.target.checked));
       $('#nuForm', sh).addEventListener('submit', async (e) => {
         e.preventDefault();
         try {
-          await api('/users', { method: 'POST', body: { name: $('#nu_name', sh).value, email: $('#nu_email', sh).value, phone: $('#nu_phone', sh).value, password: $('#nu_pass', sh).value, role: $('#nu_admin', sh).checked ? 'admin' : 'usuario' } });
+          await api('/users', { method: 'POST', body: { name: $('#nu_name', sh).value, email: $('#nu_email', sh).value, phone: $('#nu_phone', sh).value, password: $('#nu_pass', sh).value, role: $('#nu_role', sh).value } });
           toast('Usuario creado: ya puede entrar');
           usersSheet();
         } catch (err) { toast(err.message, true); }
@@ -701,7 +807,7 @@
           <div class="meta">${esc(s.contact || '—')}${s.email ? ' · ' + esc(s.email) : ''}${s.whatsapp ? ' · 💬 ' + esc(s.whatsapp) : s.phone ? ' · 📞 ' + esc(s.phone) : ''}</div>
           <div class="chips" style="margin-top:6px">${s.equipment_types.map((t) => `<span class="chip">${esc(t)}</span>`).join('') || '<span class="muted small">Sin tipos de equipo</span>'}</div>
         </a>`).join('') : `<div class="empty"><div class="e">🏢</div>${list.length ? 'Sin resultados' : 'Aún no tienes proveedores.<br>Agrega el primero.'}</div>`;
-      $$('[data-edit]').forEach((a) => a.addEventListener('click', () => supplierSheet(list.find((s) => s.id === Number(a.dataset.edit)))));
+      $$('[data-edit]').forEach((a) => a.addEventListener('click', () => (canEdit() ? supplierSheet(list.find((s) => s.id === Number(a.dataset.edit))) : supplierInfo(Number(a.dataset.edit)))));
     };
     view.innerHTML = `
       <button class="btn primary block big" id="addSup" style="margin-bottom:12px">+ Agregar proveedor</button>
@@ -1054,7 +1160,7 @@
     $('#histSearch').addEventListener('input', (e) => { q = e.target.value; drawHist(); });
     $('#driveBtn').addEventListener('click', driveSheet);
     drawHist();
-    if (isAdmin()) drawCandidates('pendiente'); else $('#candCard')?.remove();
+    if (isAdmin() || me.mail_email) drawCandidates('pendiente'); else $('#candCard')?.remove();
   }
 
   // ---------- "Posibles respuestas" (emails without quote code) ----------
@@ -1075,7 +1181,7 @@
     };
     box.innerHTML = `
       <h3>📥 Posibles respuestas</h3>
-      <p class="muted small" style="margin:-6px 0 10px">Correos nuevos sin número de cotización que parecen respuesta de un proveedor. Asígnalos a su cotización o descártalos.</p>
+      <p class="muted small" style="margin:-6px 0 10px">Correos nuevos sin número de cotización que parecen respuesta de un proveedor${isAdmin() ? ` (casilla de la empresa${me.mail_email ? ' y tu correo' : ''})` : ` (de tu correo ${esc(me.mail_email || '')})`}. Solo tú los ves. Asígnalos a su cotización o descártalos.</p>
       <div class="seg"><button data-st="pendiente" class="${state === 'pendiente' ? 'on' : ''}">Por revisar (${pendingCount})</button><button data-st="descartada" class="${state === 'descartada' ? 'on' : ''}">Descartados</button></div>
       ${data.rows.length ? data.rows.map((r) => `
         <div class="sup-row cand" data-cand="${r.id}">
@@ -1132,7 +1238,7 @@
       return;
     }
     const [full, bar] = await Promise.all([Promise.all(list.map((q) => api('/quotes/' + q.id))), inboxBar()]);
-    view.innerHTML = bar + `<p class="muted small" style="margin-top:0">${full.length} en espera. ${config.inboxConfigured ? 'Las respuestas de los proveedores aparecen solas; ' : 'Registra los precios que te respondan; '}elige al ganador y se le enviará la aprobación y al resto un agradecimiento.</p>` +
+    view.innerHTML = bar + `<p class="muted small" style="margin-top:0">${full.length} en espera. ${config.inboxConfigured ? 'Las respuestas de los proveedores aparecen solas; ' : 'Registra los precios que te respondan; '}${canEdit() ? 'elige al ganador y se le enviará la aprobación y al resto un agradecimiento.' : 'tu usuario es de solo lectura.'}</p>` +
       full.map((q) => `<div class="card" id="q${q.id}">${assignCard(q)}</div>`).join('');
     full.forEach((q) => { bindAssign($('#q' + q.id), q, renderStatus); bindReplies($('#q' + q.id), q, renderStatus); });
     bindInboxBar(renderStatus);
@@ -1149,12 +1255,13 @@
         <dt>Logística</dt><dd>${log}</dd>
         ${q.notes ? `<dt>Notas</dt><dd>${esc(q.notes)}</dd>` : ''}
         ${q.created_by_name ? `<dt>Creada por</dt><dd>${esc(q.created_by_name)}</dd>` : ''}
+        ${q.sent_from ? `<dt>Enviada desde</dt><dd>${esc(q.sent_from)}</dd>` : ''}
         ${q.closed_by_name && q.status !== 'en_espera' ? `<dt>${q.status === 'adjudicada' ? 'Asignada por' : 'Cancelada por'}</dt><dd>${esc(q.closed_by_name)}</dd>` : ''}
       </dl>`;
   }
 
   function assignCard(q) {
-    const open = q.status === 'en_espera';
+    const open = q.status === 'en_espera' && canEdit();
     return `
       <div class="top" style="display:flex;justify-content:space-between;gap:8px;align-items:baseline">
         <h3 style="margin:0"><a href="#/cotizacion/${q.id}" style="text-decoration:none">${esc(q.code)}</a> ${esc(q.event_name || '')}</h3>${badge(q.status)}
@@ -1206,8 +1313,8 @@
         <div class="reply-head">📩 <b>${esc(r.from_name || r.from_addr)}</b> <span class="muted small">${esc(r.from_addr)} · ${fmtDate(r.received_at)}</span></div>
         ${r.body ? `<div class="reply-body">${esc(r.body)}</div>` : ''}
         ${attachmentsHtml(r)}
-        <div class="resp"><select class="assignReply"><option value="">¿De qué proveedor es?</option>${q.suppliers.map((s) => `<option value="${s.supplier_id}">${esc(s.company)}</option>`).join('')}</select>
-          <button type="button" class="btn small doAssignReply">Asignar</button></div>
+        ${canEdit() ? `<div class="resp"><select class="assignReply"><option value="">¿De qué proveedor es?</option>${q.suppliers.map((s) => `<option value="${s.supplier_id}">${esc(s.company)}</option>`).join('')}</select>
+          <button type="button" class="btn small doAssignReply">Asignar</button></div>` : ''}
       </div>`).join('');
   }
   function bindReplies(root, q, after) {
@@ -1221,7 +1328,7 @@
         <div class="btn-row" style="margin-top:12px"><button class="btn primary" id="closeReply">Cerrar</button></div>`,
       (sh) => $('#closeReply', sh).addEventListener('click', closeSheet));
     }));
-    $$('[data-unmatched]', root).forEach((row) => $('.doAssignReply', row).addEventListener('click', async () => {
+    $$('[data-unmatched]', root).forEach((row) => $('.doAssignReply', row)?.addEventListener('click', async () => {
       const sid = $('.assignReply', row).value;
       if (!sid) return toast('Elige el proveedor', true);
       try {
@@ -1242,7 +1349,7 @@
     const when = last?.at ? timeAgo(last.at) : 'aún no';
     return `<div class="inbox-bar ${last && !last.ok ? 'err' : ''}">
       <span>📥 ${last && !last.ok ? esc(last.error) : `Respuestas revisadas ${when}`}</span>
-      <button type="button" class="btn small" id="checkInbox">Revisar ahora</button></div>
+      ${canEdit() ? '<button type="button" class="btn small" id="checkInbox">Revisar ahora</button>' : ''}</div>
       ${info?.pending ? `<a class="alert-banner" style="text-decoration:none;border-color:var(--warn);background:var(--warn-soft);color:var(--warn)" href="#/panel">📥 <b>${info.pending} correo${info.pending > 1 ? 's' : ''}</b> que podría${info.pending > 1 ? 'n' : ''} ser respuesta de un proveedor · revisar en el Panel</a>` : ''}`;
   }
   function timeAgo(iso) {
@@ -1267,7 +1374,7 @@
   }
 
   function bindAssign(root, q, after) {
-    if (!root || q.status !== 'en_espera') return;
+    if (!root || q.status !== 'en_espera' || !canEdit()) return;
     const awardBtn = $('.award', root);
     $$(`input[name=win${q.id}]`, root).forEach((r) => r.addEventListener('change', () => {
       awardBtn.disabled = false;

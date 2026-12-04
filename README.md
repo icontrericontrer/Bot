@@ -225,10 +225,25 @@ Si el script deja de pedir datos por más de 1 hora, el administrador recibe un 
 La app pide **correo y contraseña**. El administrador es el correo de `ADMIN_EMAIL` (icontreras@rla-latam.com): la primera
 vez entra con ese correo y la contraseña de `APP_PASSWORD` (puede cambiarla en *Inicio → Mi cuenta*).
 - Cualquier persona puede **crear su cuenta** desde la pantalla de entrada; queda *por aprobar* y el administrador recibe un correo.
-- El administrador, en *Inicio → 👥 Usuarios*: aprueba o rechaza, desactiva, asigna una contraseña nueva, da o quita permisos de
-  administrador, o crea usuarios directamente.
-- Los usuarios pueden hacer todo lo de cotizaciones (crear, enviar, registrar precios, asignar, cancelar, ver las respuestas de cada cotización) y
-  proveedores. Solo el administrador ve usuarios, avisos y las *Posibles respuestas* (correos de la casilla sin número de cotización), y puede borrar cotizaciones del historial.
-- Cada cotización guarda quién la creó y quién la asignó/canceló (también en la hoja de Drive). Los correos a proveedores
-  salen desde la casilla de la empresa pero **firmados con el nombre y teléfono de quien creó la cotización**, y esa persona
-  recibe una copia oculta.
+- El administrador, en *Inicio → 👥 Usuarios*: aprueba o rechaza, elige el **tipo de usuario**, desactiva, asigna una
+  contraseña nueva o crea usuarios directamente.
+
+| Tipo | Qué puede hacer |
+|---|---|
+| **Administrador** | Todo: usuarios, avisos, borrar cotizaciones y las *Posibles respuestas* de la casilla de la empresa. |
+| **Cotizador** | Todo lo de Usuario **+ conectar su propio correo**: sus cotizaciones salen desde su correo y la app lee sus respuestas. |
+| **Usuario** | Crear y enviar cotizaciones, registrar precios, asignar, cancelar y editar proveedores. Los correos salen de la casilla de la empresa firmados con su nombre (recibe copia oculta). |
+| **Solo ver** | Ve el Panel, el Status, las cotizaciones y los proveedores, sin poder cambiar nada. |
+
+- Cada cotización guarda quién la creó, desde qué correo se envió y quién la asignó/canceló (también en la hoja de Drive).
+
+### Conectar el correo de un Cotizador
+En *Inicio → 📧 Conectar mi correo* (o *Mi cuenta*):
+- **Google / Gmail / Workspace**: crear una *contraseña de aplicación* en myaccount.google.com/apppasswords (requiere
+  verificación en 2 pasos) y pegar las 16 letras.
+- **Microsoft 365 / Outlook**: el administrador de Microsoft debe tener habilitado *SMTP AUTH* para ese buzón.
+- La app prueba el envío (y la lectura, si está marcada) antes de guardar. La contraseña queda **cifrada** (clave en
+  `CRED_KEY` si la defines en Render; si no, se genera una en el disco de datos).
+- Si el correo personal falla al enviar, la cotización sale igual desde la casilla de la empresa y el administrador recibe un aviso.
+- Los correos sin número de cotización que lleguen al correo personal (*Posibles respuestas*) solo los ve su dueño; los de la
+  casilla de la empresa, solo el administrador.

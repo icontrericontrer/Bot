@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS users (
   email TEXT NOT NULL UNIQUE COLLATE NOCASE,
   phone TEXT NOT NULL DEFAULT '',
   password_hash TEXT NOT NULL,
-  role TEXT NOT NULL DEFAULT 'usuario',      -- admin | usuario
+  role TEXT NOT NULL DEFAULT 'usuario',      -- admin | cotizador | usuario | lector
   status TEXT NOT NULL DEFAULT 'pendiente',  -- pendiente | activo | bloqueado
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   last_login TEXT
@@ -31,6 +31,7 @@ for (const [table, col, def] of [['quotes', 'created_by', 'INTEGER'], ['quotes',
   if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
 }
 
+const ROLES = ['admin', 'cotizador', 'usuario', 'lector'];
 const COOKIE = 'cot_sid';
 const SESSION_DAYS = 30;
 const adminEmail = () => String(process.env.ADMIN_EMAIL || '').trim().toLowerCase();
@@ -49,7 +50,10 @@ function checkPassword(pw, stored) {
   return crypto.timingSafeEqual(key, Buffer.from(keyHex, 'hex'));
 }
 
-const publicUser = (u) => u && { id: u.id, name: u.name, email: u.email, phone: u.phone, role: u.role, status: u.status, created_at: u.created_at, last_login: u.last_login };
+const publicUser = (u) => u && {
+  id: u.id, name: u.name, email: u.email, phone: u.phone, role: u.role, status: u.status, created_at: u.created_at, last_login: u.last_login,
+  ...(u.id ? require('./mailaccounts').publicMail(u) : {}),
+};
 const getUser = (id) => db.prepare('SELECT * FROM users WHERE id = ?').get(id);
 const userByEmail = (email) => db.prepare('SELECT * FROM users WHERE email = ?').get(String(email || '').trim());
 
@@ -192,6 +196,43 @@ router.put('/auth/me', requireUser, (req, res) => {
   res.json({ user: publicUser(getUser(req.user.id)) });
 });
 
+// ---- my own mailbox (cotizador / admin) ----
+router.put('/auth/mail', requireUser, async (req, res) => {
+  const mail = require('./mailaccounts');
+  try {
+    await mail.connect(req.user, req.body || {});
+    res.json({ user: publicUser(getUser(req.user.id)) });
+  } catch (e) {
+    res.status(e.status || 500).json({ error: e.message });
+  }
+});
+router.patch('/auth/mail', requireUser, (req, res) => {
+  if (!req.user.mail_pass_enc) return fail(res, 400, 'No tienes un correo conectado');
+  db.prepare('UPDATE users SET mail_read_inbox = ? WHERE id = ?').run(req.body?.read_inbox === false ? 0 : 1, req.user.id);
+  res.json({ user: publicUser(getUser(req.user.id)) });
+});
+router.delete('/auth/mail', requireUser, (req, res) => {
+  require('./mailaccounts').disconnect(req.user.id);
+  res.json({ user: publicUser(getUser(req.user.id)) });
+});
+router.post('/auth/mail/test', requireUser, async (req, res) => {
+  const mail = require('./mailaccounts');
+  const acc = mail.accountFor(req.user.id);
+  if (!acc) return fail(res, 400, 'No tienes un correo conectado');
+  const appName = process.env.APP_NAME || 'Cotizador RLA SAV';
+  const r = await require('./messaging').sendEmail(acc.email, {
+    account: acc,
+    subject: `${appName}: prueba de envío`,
+    html: `<p>Hola ${String(req.user.name).replace(/[<>&]/g, '')},</p><p>Este correo salió desde tu cuenta <b>${acc.email}</b> a través de ${appName}. Las cotizaciones que crees saldrán desde aquí. ✅</p>`,
+    text: `Este correo salió desde tu cuenta ${acc.email} a través de ${appName}. Las cotizaciones que crees saldrán desde aquí.`,
+  });
+  if (r.status !== 'enviado') {
+    require('./mailaccounts').markError(req.user.id, r.error || r.status);
+    return fail(res, 400, 'No se pudo enviar: ' + (r.error || r.status));
+  }
+  res.json({ ok: true, to: acc.email });
+});
+
 // ---- administration (admin only) ----
 router.get('/users', requireUser, requireAdmin, (req, res) => {
   const rows = db.prepare(
@@ -209,7 +250,7 @@ router.post('/users', requireUser, requireAdmin, (req, res) => {
   if (!validEmail(email)) return fail(res, 400, 'Escribe un correo válido');
   if (password.length < 8) return fail(res, 400, 'La contraseña debe tener al menos 8 caracteres');
   if (userByEmail(email)) return fail(res, 400, 'Ya existe una cuenta con ese correo');
-  const role = req.body?.role === 'admin' ? 'admin' : 'usuario';
+  const role = ROLES.includes(req.body?.role) ? req.body.role : 'usuario';
   const id = db.prepare("INSERT INTO users (name, email, phone, password_hash, role, status) VALUES (?,?,?,?,?, 'activo')")
     .run(name, email, String(req.body?.phone || ''), hashPassword(password), role).lastInsertRowid;
   res.status(201).json(publicUser(getUser(id)));
@@ -222,7 +263,7 @@ router.put('/users/:id', requireUser, requireAdmin, async (req, res) => {
   const self = u.id === req.user.id;
   const b = req.body || {};
   const status = ['pendiente', 'activo', 'bloqueado'].includes(b.status) ? b.status : u.status;
-  const role = ['admin', 'usuario'].includes(b.role) ? b.role : u.role;
+  const role = ROLES.includes(b.role) ? b.role : u.role;
   if ((isMain || self) && (status !== 'activo' || role !== 'admin') && u.role === 'admin') {
     return fail(res, 400, isMain ? 'El administrador principal no se puede desactivar ni quitarle permisos' : 'No puedes quitarte tus propios permisos');
   }
@@ -231,6 +272,8 @@ router.put('/users/:id', requireUser, requireAdmin, async (req, res) => {
     .run(String(b.name ?? u.name).trim() || u.name, String(b.phone ?? u.phone), status, role, u.id);
   if (b.password) db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(b.password), u.id);
   if (status !== 'activo' || b.password) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
+  // a type that can't send from its own mailbox loses the connection (the saved password is deleted)
+  if (!require('./mailaccounts').canConnect(role)) require('./mailaccounts').disconnect(u.id);
 
   if (u.status === 'pendiente' && status === 'activo') {
     const msg = require('./messaging');
@@ -260,4 +303,4 @@ router.delete('/users/:id', requireUser, requireAdmin, (req, res) => {
   res.json({ ok: true, deleted: true });
 });
 
-module.exports = { router, requireUser, requireAdmin, bootstrapAdmin, currentUser, hashPassword, checkPassword, publicUser };
+module.exports = { ROLES, router, requireUser, requireAdmin, bootstrapAdmin, currentUser, hashPassword, checkPassword, publicUser };
