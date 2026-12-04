@@ -18,6 +18,9 @@ const msg = require('./messaging');
 const app = express();
 app.use(express.json({ limit: '1mb' }));
 
+// Health check for the hosting platform (no auth, no data)
+app.get('/healthz', (req, res) => res.json({ ok: true }));
+
 // ---------- auth (HTTP Basic, only if APP_PASSWORD is set) ----------
 app.use((req, res, next) => {
   const pass = process.env.APP_PASSWORD;

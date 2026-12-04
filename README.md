@@ -41,6 +41,21 @@ El script instala Docker si falta y te pide el dominio, la contraseña para entr
 **Ver registros**: `docker compose logs -f app`
 **Respaldo de datos**: `docker compose cp app:/data ./respaldo-$(date +%F)`
 
+## ☁️ En la nube con Render (recomendado: sin computador encendido)
+
+Costo aproximado: **US$7/mes** (plan Starter) + **US$0,25/mes** (disco de 1 GB para los datos). El plan gratuito no sirve: bloquea el envío de correo y borra los datos.
+
+1. Crea una cuenta en https://render.com (puedes entrar con GitHub) y agrega una tarjeta de pago.
+2. Abre https://dashboard.render.com/blueprints → **New Blueprint Instance** → conecta GitHub y elige el repositorio **icontrericontrer/Bot**, rama `claude/supplier-quotation-app-x4olrk`.
+3. Render lee `render.yaml` y te pide 3 datos:
+   - `APP_PASSWORD`: la contraseña para entrar a la app (invéntala).
+   - `SMTP_PASS`: la contraseña de aplicación de Google de ignacio@legadocondor.cl (16 letras, sin espacios).
+   - `SENDER_PHONE`: tu teléfono para la firma (opcional).
+4. **Apply**. En 3–5 minutos la app queda en `https://cotizador-condor.onrender.com` (o similar; la ves arriba en el servicio).
+5. Prueba el correo: en el servicio → **Shell** → `npm run probar-email`.
+
+Cada vez que se actualice el código en GitHub, Render la vuelve a publicar sola. Para usar `cotizaciones.legadocondor.cl`: servicio → Settings → Custom Domains.
+
 ## 🍎 Usar un Mac Mini como servidor
 
 El Mac queda encendido 24/7 corriendo la app. **Tailscale Funnel** la publica en internet con HTTPS (`https://mac-mini.xxxx.ts.net`) **sin abrir puertos del router ni comprar dominio**, y funciona aunque tu internet no tenga IP fija.

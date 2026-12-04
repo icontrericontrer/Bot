@@ -1,0 +1,40 @@
+# Render Blueprint: crea la app en la nube con disco permanente para los datos.
+# En Render: New → Blueprint → elige este repositorio. Te pedirá APP_PASSWORD, SMTP_PASS y SENDER_PHONE.
+services:
+  - type: web
+    name: cotizador-condor
+    runtime: docker
+    plan: starter            # el plan gratuito bloquea el envío de correo (SMTP) y no tiene disco
+    region: virginia
+    branch: claude/supplier-quotation-app-x4olrk
+    autoDeploy: true
+    healthCheckPath: /healthz
+    disk:
+      name: datos
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: DATA_DIR
+        value: /data
+      - key: APP_PASSWORD
+        sync: false
+      - key: COMPANY_NAME
+        value: Legado Cóndor
+      - key: SENDER_NAME
+        value: Ignacio
+      - key: SENDER_PHONE
+        sync: false
+      - key: SMTP_HOST
+        value: smtp.gmail.com
+      - key: SMTP_PORT
+        value: "465"
+      - key: SMTP_SECURE
+        value: "true"
+      - key: SMTP_USER
+        value: ignacio@legadocondor.cl
+      - key: SMTP_PASS
+        sync: false
+      - key: MAIL_FROM
+        value: "Ignacio – Legado Cóndor <ignacio@legadocondor.cl>"
+      - key: MAIL_BCC
+        value: ignacio@legadocondor.cl
