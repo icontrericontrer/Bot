@@ -1,4 +1,4 @@
-# Cotizador de Proveedores 📱
+# Cotizador RLA SAV 📱
 
 App web para el celular (se instala como app) que envía **solicitudes de cotización automáticas** a proveedores por **email** y **WhatsApp**, y lleva el seguimiento hasta adjudicar.
 
@@ -6,7 +6,7 @@ App web para el celular (se instala como app) que envía **solicitudes de cotiza
 
 | Botón | Qué hace |
 |---|---|
-| **➕ Hacer cotización** | Formulario **o dictado por voz**: tipo de equipo, modelo y cantidad (puedes poner varios equipos), nombre y dirección del evento, fecha en que se necesita, fecha/hora de **entrada** y **salida**, logística **ida** (llevar) y/o **vuelta** (retirar) con su fecha y hora, y observaciones. Al elegir el tipo de equipo **solo aparecen los proveedores que lo ofrecen**; marcas a cuáles enviar y si va por email, WhatsApp o ambos. |
+| **➕ Hacer cotización** | Formulario **o dictado por voz**: tipo de equipo, modelo y cantidad (puedes poner varios equipos), nombre y dirección del evento, fecha en que se necesita, fecha/hora de **entrada** y **salida**, logística **ida** (llevar) y/o **vuelta** (retirar) — solo se marca, se usan las horas de entrada y salida —, y observaciones. Al elegir el tipo de equipo **solo aparecen los proveedores que lo ofrecen**; marcas a cuáles enviar y si va por email, WhatsApp o ambos. |
 | **🏢 Proveedores** | Agregar, editar, desactivar o eliminar proveedores: empresa, persona de contacto, email, teléfono, WhatsApp y tipos de equipo que ofrecen. También el catálogo de tipos de equipo. |
 | **📊 Panel** | Funnel (Enviadas → Con respuesta → Adjudicadas), tablero por estado (sin respuesta / con respuesta / adjudicadas / canceladas), **% de éxito por proveedor** e **histórico** con buscador y filtros (todas, en espera, exitosas, no concretadas). |
 | **⏳ Status** | Cotizaciones en espera. Anotas el precio que te respondió cada proveedor, eliges al ganador y la app envía el **email de aprobación** al elegido y un **email de agradecimiento** ("en esta oportunidad trabajaremos con otro proveedor") al resto. Todo el panel se actualiza solo. También puedes enviar un recordatorio o cancelar la cotización (avisa a todos). |
@@ -113,7 +113,7 @@ Los correos que no parecen respuestas no se guardan.
 
 ## 🔔 Avisos al administrador
 
-La app envía un email a `ADMIN_EMAIL` (ignacio@legadocondor.cl) cuando:
+La app envía un email a `ADMIN_EMAIL` (icontreras@rla-latam.com) cuando:
 
 | Situación | Aviso |
 |---|---|
@@ -201,3 +201,21 @@ test/              Pruebas (npm test)
 ```
 
 Estados: una cotización está **en espera**, **adjudicada** o **cancelada**; cada proveedor dentro de ella está **enviada**, **respondió**, **ganadora** o **no seleccionada**.
+
+
+## Excel en Google Drive
+La app mantiene actualizada la hoja **Cotizaciones RLA SAV** dentro de la carpeta **Cotizaciones** de tu Google Drive,
+con pestañas *Cotizaciones*, *Proveedores por cotización*, *Respuestas*, *Proveedores* e *Info*. Se actualiza unos segundos
+después de cada cambio en la app y cada 5 minutos (para las respuestas leídas del correo). Se puede descargar como Excel
+(Archivo → Descargar → .xlsx). En el Panel, el botón **📁 Drive** muestra la última actualización y permite forzarla.
+
+Instalación (una vez, con la cuenta de Google donde quieres la carpeta):
+1. Abre https://script.google.com → **Proyecto nuevo**. Ponle de nombre "Cotizador RLA SAV → Drive".
+2. Borra lo que aparece y pega el contenido de [`deploy/google-drive/Codigo.gs`](deploy/google-drive/Codigo.gs).
+3. En la línea `const TOKEN = 'CAMBIA-ESTA-CLAVE';` reemplaza por una clave larga inventada (ej. 30 letras y números). Guarda (💾).
+4. Opcional: elige la función `prueba` y pulsa **Ejecutar**; Google pedirá permisos (Drive y Hojas de cálculo) → acepta. Se crea la carpeta y la hoja.
+5. **Implementar → Nueva implementación** → tipo **Aplicación web** · *Ejecutar como*: **Yo** · *Quién tiene acceso*: **Cualquier usuario** → Implementar → copia la **URL de la aplicación web**.
+6. En Render → tu servicio → **Environment**: `DRIVE_WEBHOOK_URL` = esa URL y `DRIVE_WEBHOOK_TOKEN` = la clave del paso 3 → Save (la app se reinicia).
+7. En la app: Panel → 📁 Drive → **Actualizar ahora**.
+
+Si cambias el código del script, usa **Implementar → Administrar implementaciones → editar → Nueva versión** para mantener la misma URL.

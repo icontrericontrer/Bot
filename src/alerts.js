@@ -38,12 +38,12 @@ async function alert(key, title, details = '', { level = 'error', throttleMinute
     sending = true; // never alert about the alert email itself
     try {
       const url = appUrl();
-      const subject = `${ICON[level] || '⚠️'} Cotizador: ${title}`;
+      const subject = `${ICON[level] || '⚠️'} Cotizador RLA SAV: ${title}`;
       const html = `<div style="font-family:Arial,sans-serif;max-width:600px">
         <h2 style="color:${level === 'info' ? '#138a5e' : '#c2333b'};font-size:18px">${esc(title)}</h2>
         ${details ? `<pre style="white-space:pre-wrap;background:#f4f5f7;padding:12px;border-radius:8px;font-size:13px">${esc(details)}</pre>` : ''}
         <p style="color:#616e7c;font-size:13px">Fecha: ${new Date().toLocaleString('es-CL', { timeZone: process.env.TZ_DISPLAY || 'America/Santiago' })}${url ? `<br><a href="${url}">Abrir la app</a>` : ''}</p>
-        <p style="color:#9aa5b1;font-size:12px">Aviso automático del Cotizador. Avisos del mismo tipo se envían como máximo una vez cada ${throttleMinutes} min.</p></div>`;
+        <p style="color:#9aa5b1;font-size:12px">Aviso automático del Cotizador RLA SAV. Avisos del mismo tipo se envían como máximo una vez cada ${throttleMinutes} min.</p></div>`;
       const text = `${title}\n\n${details}\n\n${url}`;
       const r = await msg.sendEmail(to, { subject, html, text, isAlert: true });
       emailed = r.status === 'enviado' ? 'enviado' : `error: ${r.error || r.status}`;

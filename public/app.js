@@ -64,7 +64,7 @@
   const badge = (st) => `<span class="status st-${esc(st)}">${esc(STATUS_LABEL[st] || st)}</span>`;
   const itemsSummary = (items) => items.map((i) => `${i.quantity}× ${i.type}${i.model ? ' ' + i.model : ''}`).join(', ');
 
-  let config = { emailConfigured: false, whatsappConfigured: false, company: 'Cotizador' };
+  let config = { emailConfigured: false, whatsappConfigured: false, company: 'Cotizador RLA SAV', appName: 'Cotizador RLA SAV' };
 
   // ---------- voice on a single field ----------
   let activeMic = null;
@@ -102,9 +102,9 @@
 
   // ================= HOME =================
   async function renderHome() {
-    setHeader(config.company || 'Cotizador', false);
+    setHeader(config.appName || 'Cotizador RLA SAV', false);
     view.innerHTML = `
-      <div class="hello"><h2>Hola 👋</h2><p>¿Qué necesitas cotizar hoy?</p></div>
+      <div class="hello"><span class="eyebrow">Cotizador RLA SAV</span><h2>Hola 👋</h2><p>¿Qué necesitas cotizar hoy?</p></div>
       <div class="menu">
         <a href="#/nueva" class="primary"><span class="mi">➕</span><span><strong>Hacer cotización</strong><br><small>Formulario o por voz · envío por email y WhatsApp</small></span></a>
         <a href="#/proveedores"><span class="mi">🏢</span><strong>Proveedores</strong><small>Agregar, editar o quitar proveedores</small></a>
@@ -240,13 +240,11 @@
 
         <div class="card">
           <h3><span class="step">3</span> Logística</h3>
-          <p class="muted small" style="margin:-6px 0 10px">Elige una, otra, ambas o ninguna.</p>
+          <p class="muted small" style="margin:-6px 0 10px">Marca si el proveedor debe llevar y/o retirar el equipo (se usan las horas de entrada y salida).</p>
           <label class="toggle ${f.logistics_delivery ? 'checked' : ''}"><input type="checkbox" id="logistics_delivery" ${f.logistics_delivery ? 'checked' : ''}>
-            <span class="t"><strong>🚚 Ida – llevar el equipo</strong><small>El proveedor entrega en la dirección del evento</small></span></label>
-          <div class="sub" ${f.logistics_delivery ? '' : 'hidden'} id="deliveryBox"><div class="field"><label for="delivery_at">Fecha y hora de entrega</label><input type="datetime-local" id="delivery_at" value="${esc(f.delivery_at)}"></div></div>
+            <span class="t"><strong>🚚 Ida – llevar el equipo</strong><small>El proveedor entrega en la dirección del evento para la entrada</small></span></label>
           <label class="toggle ${f.logistics_pickup ? 'checked' : ''}"><input type="checkbox" id="logistics_pickup" ${f.logistics_pickup ? 'checked' : ''}>
-            <span class="t"><strong>↩️ Vuelta – retirar el equipo</strong><small>El proveedor retira al terminar el evento</small></span></label>
-          <div class="sub" ${f.logistics_pickup ? '' : 'hidden'} id="pickupBox"><div class="field"><label for="pickup_at">Fecha y hora de retiro</label><input type="datetime-local" id="pickup_at" value="${esc(f.pickup_at)}"></div></div>
+            <span class="t"><strong>↩️ Vuelta – retirar el equipo</strong><small>El proveedor retira el equipo a la hora de salida</small></span></label>
           <div class="field" style="margin-top:12px"><label for="notes">Observaciones</label>
             <div class="input-wrap"><textarea id="notes" rows="2" placeholder="Horarios de acceso, contacto en sitio, potencia eléctrica…">${esc(f.notes)}</textarea>${micButton('notes')}</div></div>
         </div>
@@ -326,7 +324,7 @@
       it.model = $('[data-k=model]', el).value;
       it.quantity = Number($('[data-k=quantity]', el).value) || 1;
     });
-    for (const k of ['event_name', 'address', 'needed_date', 'entry_at', 'exit_at', 'delivery_at', 'pickup_at', 'notes']) {
+    for (const k of ['event_name', 'address', 'needed_date', 'entry_at', 'exit_at', 'notes']) {
       const el = $('#' + k);
       if (el) form[k] = el.value;
     }
@@ -360,11 +358,6 @@
       }
       if (t.type === 'checkbox' && t.closest('.toggle')) {
         t.closest('.toggle').classList.toggle('checked', t.checked);
-        if (t.id === 'logistics_delivery') $('#deliveryBox').hidden = !t.checked;
-        if (t.id === 'logistics_pickup') $('#pickupBox').hidden = !t.checked;
-        // convenient defaults: delivery = entry time, pickup = exit time
-        if (t.id === 'logistics_delivery' && t.checked && !$('#delivery_at').value) $('#delivery_at').value = $('#entry_at').value;
-        if (t.id === 'logistics_pickup' && t.checked && !$('#pickup_at').value) $('#pickup_at').value = $('#exit_at').value;
       }
     });
     $('#addItem').addEventListener('click', () => { readForm(); form.items.push({ type: '', model: '', quantity: 1 }); drawNew(); });
@@ -423,11 +416,9 @@
       const filled = form.items.filter((i) => i.type);
       form.items = [...filled, ...p.items];
     }
-    for (const k of ['event_name', 'address', 'needed_date', 'entry_at', 'exit_at', 'delivery_at', 'pickup_at', 'notes']) if (p[k]) form[k] = p[k];
+    for (const k of ['event_name', 'address', 'needed_date', 'entry_at', 'exit_at', 'notes']) if (p[k]) form[k] = p[k];
     if (p.logistics_delivery) form.logistics_delivery = true;
     if (p.logistics_pickup) form.logistics_pickup = true;
-    if (form.logistics_delivery && !form.delivery_at) form.delivery_at = form.entry_at;
-    if (form.logistics_pickup && !form.pickup_at) form.pickup_at = form.exit_at;
     for (const it of form.items) if (it.type && !types.some((t) => t.toLowerCase() === it.type.toLowerCase())) types.push(it.type);
     // supplier selection from dictation
     if (Array.isArray(p.supplier_ids) && p.supplier_ids.length) {
@@ -606,7 +597,7 @@
     toast('Leyendo archivo…');
     const p = await uploadXlsx('/excel/cotizaciones?dry=1', file);
     const bad = p.errors.length + p.quotes.filter((q) => q.errors.length).length;
-    const log = (q) => [q.logistics_delivery && `Ida ${fmtDate(q.delivery_at)}`, q.logistics_pickup && `Vuelta ${fmtDate(q.pickup_at)}`].filter(Boolean).join(' · ') || 'Sin logística';
+    const log = (q) => [q.logistics_delivery && 'Ida', q.logistics_pickup && 'Vuelta'].filter(Boolean).join(' + ') || 'Sin logística';
     openSheet(`
       <h3>📗 ${p.quotes.length} cotizaci${p.quotes.length === 1 ? 'ón' : 'ones'} en ${esc(file.name)}</h3>
       ${errorList(p.errors)}
@@ -638,7 +629,7 @@
       $('#impForm', sh)?.addEventListener('click', () => {
         const q = p.quotes[0];
         form = { ...newQuoteState(), ...q, items: q.items.map((i) => ({ ...i })), supplier_ids: new Set(q.supplier_ids),
-          delivery_at: q.delivery_at || '', pickup_at: q.pickup_at || '', entry_at: q.entry_at || '', exit_at: q.exit_at || '', needed_date: q.needed_date || '' };
+          entry_at: q.entry_at || '', exit_at: q.exit_at || '', needed_date: q.needed_date || '' };
         manuallyDeselected = new Set(suppliers.filter((s) => !q.supplier_ids.includes(s.id)).map((s) => s.id));
         for (const it of q.items) if (!types.some((t) => t.toLowerCase() === it.type.toLowerCase())) types.push(it.type);
         closeSheet();
@@ -659,7 +650,7 @@
     });
   }
 
-  function supplierSheet(s) {
+  function supplierSheet(s, onDone = renderSuppliers) {
     const isNew = !s;
     s = s || { company: '', contact: '', email: '', phone: '', whatsapp: '', equipment_types: [], active: true };
     const selected = new Set(s.equipment_types);
@@ -709,7 +700,7 @@
         const r = await api('/suppliers/' + s.id, { method: 'DELETE' });
         closeSheet();
         toast(r.deactivated ? 'Tiene historial: se marcó como inactivo' : 'Proveedor eliminado');
-        renderSuppliers();
+        onDone();
       });
       $('#supForm', root).addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -723,8 +714,74 @@
           await api('/suppliers' + (isNew ? '' : '/' + s.id), { method: isNew ? 'POST' : 'PUT', body });
           closeSheet();
           toast(isNew ? 'Proveedor agregado' : 'Cambios guardados');
-          renderSuppliers();
+          onDone();
         } catch (err) { toast(err.message, true); }
+      });
+    });
+  }
+
+  // ---------- supplier card (tap a supplier name anywhere) ----------
+  const supLink = (id, name) => id ? `<button type="button" class="sup-link" data-sup-info="${id}">${esc(name)}</button>` : esc(name);
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-sup-info]');
+    if (!b) return;
+    e.preventDefault();
+    e.stopPropagation();
+    supplierInfo(Number(b.dataset.supInfo));
+  }, true);
+
+  async function supplierInfo(id) {
+    let s;
+    try { s = await api(`/suppliers/${id}/info`); } catch (e) { return toast(e.message, true); }
+    const wa = (s.whatsapp || s.phone || '').replace(/[^\d]/g, '');
+    const row = (icon, label, value, href) => value ? `<div class="info-row"><span>${icon}</span><div><small>${label}</small>${href ? `<a href="${href}" target="_blank" rel="noopener">${esc(value)}</a>` : esc(value)}</div></div>` : '';
+    openSheet(`
+      <h3 style="margin-bottom:4px">${esc(s.company)} ${s.active ? '' : '<span class="status st-cancelada">Inactivo</span>'}</h3>
+      ${s.equipment_types.length ? `<div class="chips" style="margin-bottom:10px">${s.equipment_types.map((t) => `<span class="chip">${esc(t)}</span>`).join('')}</div>` : ''}
+      <div class="info-list">
+        ${row('👤', 'Contacto', s.contact)}
+        ${row('✉️', 'Email', s.email, s.email ? 'mailto:' + s.email : '')}
+        ${row('📞', 'Teléfono', s.phone, s.phone ? 'tel:' + s.phone.replace(/\s/g, '') : '')}
+        ${row('💬', 'WhatsApp', s.whatsapp, wa ? 'https://wa.me/' + wa : '')}
+        ${!s.contact && !s.email && !s.phone && !s.whatsapp ? '<p class="muted small">Sin datos de contacto</p>' : ''}
+      </div>
+      <div class="kpis" style="margin:12px 0">
+        <div class="kpi"><b>${s.stats.invited}</b><span>Invitado</span></div>
+        <div class="kpi"><b>${s.stats.responded}</b><span>Respondió</span></div>
+        <div class="kpi"><b>${s.stats.won}</b><span>Ganó</span></div>
+      </div>
+      ${s.quotes.length ? `<div class="label">Últimas cotizaciones</div>
+        ${s.quotes.map((q) => `<a class="list-item" href="#/cotizacion/${q.id}">
+          <div class="top"><strong>${esc(q.code)} ${esc(q.event_name || '')}</strong>${badge(q.status)}</div>
+          <div class="meta">${fmtDate(q.created_at, false)}${q.price ? ' · 💲 ' + esc(q.price) : ''}</div></a>`).join('')}` : ''}
+      <div class="btn-row" style="margin-top:12px">
+        <button type="button" class="btn" id="supInfoEdit">✏️ Editar</button>
+        <button type="button" class="btn primary" id="supInfoClose">Cerrar</button>
+      </div>`,
+    (sh) => {
+      $('#supInfoClose', sh).addEventListener('click', closeSheet);
+      $('#supInfoEdit', sh).addEventListener('click', () => supplierSheet(s, () => route()));
+    });
+  }
+
+  // ---------- Excel in Google Drive ----------
+  async function driveSheet() {
+    const d = await api('/drive').catch(() => ({ configured: false, last: {} }));
+    const last = d.last || {};
+    openSheet(`
+      <h3>📁 Excel en Google Drive</h3>
+      ${d.configured ? `
+        <p class="muted small" style="margin-top:-6px">Todas las cotizaciones, proveedores invitados, respuestas y asignaciones se guardan solas en la hoja <b>Cotizaciones RLA SAV</b> de la carpeta <b>Cotizaciones</b>.</p>
+        <p class="small">${last.at ? `Última actualización: <b>${fmtDate(last.at)}</b> ${last.ok ? '✅' : '⚠️ ' + esc(last.error || '')}` : 'Aún no se ha actualizado.'}</p>
+        <div class="btn-row">${last.url ? `<a class="btn" href="${esc(last.url)}" target="_blank" rel="noopener">Abrir en Drive</a>` : ''}<button class="btn primary" id="driveNow">Actualizar ahora</button></div>`
+      : `<p class="small">Aún no está conectado. Hay que instalar un pequeño script en tu Google Drive (5 minutos): ver la sección <b>“Excel en Google Drive”</b> del README.</p>
+         <div class="btn-row"><button class="btn primary" id="driveClose">Entendido</button></div>`}`,
+    (sh) => {
+      $('#driveClose', sh)?.addEventListener('click', closeSheet);
+      $('#driveNow', sh)?.addEventListener('click', async (e) => {
+        e.target.disabled = true; e.target.textContent = 'Actualizando…';
+        try { await api('/drive/sync', { method: 'POST' }); toast('✓ Excel actualizado en Drive'); driveSheet(); }
+        catch (err) { toast(err.message, true); e.target.disabled = false; e.target.textContent = 'Actualizar ahora'; }
       });
     });
   }
@@ -775,12 +832,12 @@
       <div class="card">
         <h3>Éxito por proveedor</h3>
         <table class="rank"><thead><tr><th>Proveedor</th><th>Invitado</th><th>Respondió</th><th>Ganó</th><th>% éxito</th></tr></thead>
-        <tbody>${stats.bySupplier.map((s) => `<tr><td>${esc(s.company)}<div class="bar"><i style="width:${pct(s.won, s.invited)}%"></i></div></td>
+        <tbody>${stats.bySupplier.map((s) => `<tr><td>${supLink(s.id, s.company)}<div class="bar"><i style="width:${pct(s.won, s.invited)}%"></i></div></td>
           <td>${s.invited}</td><td>${s.responded}</td><td>${s.won}</td><td><b>${pct(s.won, s.invited)}%</b></td></tr>`).join('')}</tbody></table>
       </div>` : ''}
 
       <div class="card">
-        <h3 style="justify-content:space-between">Histórico ${quotes.length ? '<a class="btn small" href="api/excel/historial" download>⬇️ Excel</a>' : ''}</h3>
+        <h3 style="justify-content:space-between">Histórico <span class="btn-row" style="margin:0;gap:6px"><button type="button" class="btn small" id="driveBtn">📁 Drive</button>${quotes.length ? '<a class="btn small" href="api/excel/historial" download>⬇️ Excel</a>' : ''}</span></h3>
         <input type="search" id="histSearch" placeholder="🔎 Buscar por código, evento, equipo, proveedor…" style="margin-bottom:10px">
         <div class="seg" id="histSeg">
           <button data-f="" class="on">Todas (${quotes.length})</button>
@@ -811,6 +868,7 @@
       drawHist();
     }));
     $('#histSearch').addEventListener('input', (e) => { q = e.target.value; drawHist(); });
+    $('#driveBtn').addEventListener('click', driveSheet);
     drawHist();
     drawCandidates('pendiente');
   }
@@ -897,7 +955,7 @@
   }
 
   function quoteSummary(q) {
-    const log = [q.logistics_delivery && `Ida${q.delivery_at ? ' ' + fmtDate(q.delivery_at) : ''}`, q.logistics_pickup && `Vuelta${q.pickup_at ? ' ' + fmtDate(q.pickup_at) : ''}`].filter(Boolean).join(' · ') || 'Sin logística';
+    const log = [q.logistics_delivery && 'Ida (llevar)', q.logistics_pickup && 'Vuelta (retirar)'].filter(Boolean).join(' · ') || 'Sin logística';
     return `
       <dl class="kv">
         <dt>Equipos</dt><dd>${q.items.map((i) => `${esc(i.quantity)}× ${esc(i.type)}${i.model ? ' – ' + esc(i.model) : ''}`).join('<br>')}</dd>
@@ -922,7 +980,7 @@
         <div class="sup-row ${s.status === 'ganadora' ? 'win' : ''}" data-sid="${s.supplier_id}">
           <label class="head">
             ${open ? `<input type="radio" name="win${q.id}" value="${s.supplier_id}">` : ''}
-            <span class="info"><strong>${esc(s.company)}</strong><span class="muted small">${esc(s.contact || '')}${s.price ? ' · 💲 ' + esc(s.price) : ''}</span></span>
+            <span class="info"><strong>${supLink(s.supplier_id, s.company)}</strong><span class="muted small">${esc(s.contact || '')}${s.price ? ' · 💲 ' + esc(s.price) : ''}</span></span>
             ${badge(s.status)}
           </label>
           ${repliesHtml(q, (q.replies || []).filter((r) => r.supplier_id === s.supplier_id))}
@@ -1103,7 +1161,7 @@
         ${q.messages.length ? `<ul>${q.messages.map((m) => {
           const sup = q.suppliers.find((s) => s.supplier_id === m.supplier_id);
           const wa = m.channel === 'whatsapp' && m.status === 'simulado';
-          return `<li><span>${m.channel === 'email' ? '✉️' : '💬'} <b>${esc(KIND[m.kind] || m.kind)}</b> → ${esc(sup?.company || '')}<br><span class="muted">${fmtDate(m.created_at)}${m.error && m.status === 'error' ? ' · ' + esc(m.error) : ''}</span></span>
+          return `<li><span>${m.channel === 'email' ? '✉️' : '💬'} <b>${esc(KIND[m.kind] || m.kind)}</b> → ${sup ? supLink(sup.supplier_id, sup.company) : ''}<br><span class="muted">${fmtDate(m.created_at)}${m.error && m.status === 'error' ? ' · ' + esc(m.error) : ''}</span></span>
             <span>${wa ? `<button class="btn ok small" data-wa="${m.supplier_id}" data-kind="${m.kind}">Enviar</button>` : badge(m.status)}</span></li>`;
         }).join('')}</ul>` : '<p class="muted small">Sin mensajes</p>'}
       </div>
@@ -1167,7 +1225,7 @@
   }, 120000);
   (async () => {
     try { config = await api('/config'); } catch (_) {}
-    document.title = config.company || 'Cotizador';
+    document.title = config.appName || 'Cotizador RLA SAV';
     refreshBadge();
     route();
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

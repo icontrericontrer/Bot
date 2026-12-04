@@ -36,11 +36,7 @@ const QUOTE_COLS = [
   { key: 'exit_date', header: 'Salida fecha', width: 14, date: true },
   { key: 'exit_time', header: 'Salida hora', width: 12, time: true },
   { key: 'delivery', header: 'Logística ida (Sí/No)', width: 14, yesno: true, note: 'Sí = el proveedor lleva el equipo' },
-  { key: 'delivery_date', header: 'Entrega fecha', width: 14, date: true, note: 'Vacío = misma que la entrada' },
-  { key: 'delivery_time', header: 'Entrega hora', width: 12, time: true },
   { key: 'pickup', header: 'Logística vuelta (Sí/No)', width: 14, yesno: true, note: 'Sí = el proveedor retira el equipo' },
-  { key: 'pickup_date', header: 'Retiro fecha', width: 14, date: true, note: 'Vacío = misma que la salida' },
-  { key: 'pickup_time', header: 'Retiro hora', width: 12, time: true },
   { key: 'notes', header: 'Observaciones', width: 30 },
   { key: 'suppliers', header: 'Proveedores', width: 36, note: 'Nombres separados por coma. Vacío o "todos" = todos los que ofrecen ese tipo de equipo.' },
 ];
@@ -144,7 +140,7 @@ function addInstructions(wb, lines) {
 
 async function supplierWorkbook(types, suppliers = []) {
   const wb = new ExcelJS.Workbook();
-  wb.creator = 'Cotizador';
+  wb.creator = 'Cotizador RLA SAV';
   const ws = wb.addWorksheet('Proveedores');
   styleHeader(ws, SUPPLIER_COLS);
   for (const s of suppliers) {
@@ -173,7 +169,7 @@ async function supplierWorkbook(types, suppliers = []) {
 
 async function quoteWorkbook(types, suppliers) {
   const wb = new ExcelJS.Workbook();
-  wb.creator = 'Cotizador';
+  wb.creator = 'Cotizador RLA SAV';
   const ws = wb.addWorksheet('Cotizaciones');
   styleHeader(ws, QUOTE_COLS);
   const typesSheet = addListSheet(wb, 'Tipos de equipo', types);
@@ -200,7 +196,7 @@ async function quoteWorkbook(types, suppliers) {
     '2. Las filas con el mismo "N° cotización" forman una sola solicitud. Ej: si un evento necesita pantallas y audio, usa 2 filas con el número 1.',
     '3. Los datos del evento (nombre, dirección, fechas, logística, observaciones, proveedores) basta con escribirlos en la primera fila de cada número.',
     '4. Fechas en formato dd-mm-aaaa (ej: 15-12-2026) y horas en hh:mm de 24 h (ej: 20:30).',
-    '5. Logística: "Sí" en ida (llevar) y/o vuelta (retirar). Si dejas vacía la fecha de entrega/retiro se usa la de entrada/salida.',
+    '5. Logística: "Sí" en ida (llevar el equipo para la entrada) y/o vuelta (retirarlo a la salida).',
     '6. Proveedores: escribe sus nombres separados por coma (ver hoja "Proveedores"), o deja vacío / "todos" para enviar a todos los que ofrecen ese tipo de equipo.',
     '7. En la app: Hacer cotización → "Cargar Excel". Verás una vista previa y eliges enviar.',
     '',
@@ -328,10 +324,8 @@ async function parseQuotes(buffer, { suppliers, knownTypes }) {
     const exit_at = dt(date('exit_date', 'Salida'), time('exit_time', 'Salida'));
     const logistics_delivery = yn('delivery', 'Logística ida');
     const logistics_pickup = yn('pickup', 'Logística vuelta');
-    const deliveryDate = date('delivery_date', 'Entrega');
-    const pickupDate = date('pickup_date', 'Retiro');
-    const delivery_at = logistics_delivery ? dt(deliveryDate, time('delivery_time', 'Entrega')) || entry_at : null;
-    const pickup_at = logistics_pickup ? dt(pickupDate, time('pickup_time', 'Retiro')) || exit_at : null;
+    const delivery_at = logistics_delivery ? entry_at : null;
+    const pickup_at = logistics_pickup ? exit_at : null;
 
     // suppliers
     const itemTypes = items.map((i) => norm(i.type));
@@ -373,7 +367,7 @@ const STATUS = { en_espera: 'En espera', adjudicada: 'Adjudicada', cancelada: 'C
 
 async function historyWorkbook(quotes) {
   const wb = new ExcelJS.Workbook();
-  wb.creator = 'Cotizador';
+  wb.creator = 'Cotizador RLA SAV';
   const ws = wb.addWorksheet('Cotizaciones');
   const cols = [
     { key: 'code', header: 'Código', width: 11 }, { key: 'status', header: 'Estado', width: 12 },

@@ -70,12 +70,12 @@ test('cotizaciones: plantilla → vista previa → envío', async () => {
   const ws = wb.getWorksheet('Cotizaciones');
   // fila con fechas reales de Excel
   put(ws, 2, [1, 'Pantalla LED', 'P3', 4, 'Feria Navidad', 'Av. Providencia 1234', utc(2026, 12, 15), utc(2026, 12, 14), utc(1899, 12, 30, 8, 0),
-    utc(2026, 12, 16), 0.9166666667, 'Sí', '', '', 'Sí', '', '', 'Acceso lateral', 'todos']);
+    utc(2026, 12, 16), 0.9166666667, 'Sí', 'Sí', 'Acceso lateral', 'todos']);
   put(ws, 3, [1, 'Generador eléctrico', '100 kVA', 1]);
   // fechas como texto, proveedor por nombre
-  put(ws, 4, [2, 'Generador eléctrico', '', '', 'Concierto', 'Parque', '20/12/2026', '', '', '', '', 'No', '', '', 'no', '', '', '', 'generadores max']);
+  put(ws, 4, [2, 'Generador eléctrico', '', '', 'Concierto', 'Parque', '20/12/2026', '', '', '', '', 'No', 'no', '', 'generadores max']);
   // errores
-  put(ws, 5, [3, 'Carpa', '', 2, '', '', '32-13-2026', '', '', '', '', 'quizás', '', '', '', '', '', '', 'Proveedor Fantasma']);
+  put(ws, 5, [3, 'Carpa', '', 2, '', '', '32-13-2026', '', '', '', '', 'quizás', '', '', 'Proveedor Fantasma']);
 
   const prev = await upload('/excel/cotizaciones?dry=1', wb);
   assert.equal(prev.status, 200);

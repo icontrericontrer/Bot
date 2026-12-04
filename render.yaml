@@ -39,4 +39,10 @@ services:
       - key: MAIL_BCC
         value: ignacio@legadocondor.cl
       - key: ADMIN_EMAIL               # recibe los avisos de fallas
-        value: ignacio@legadocondor.cl
+        value: icontreras@rla-latam.com
+      - key: APP_NAME
+        value: Cotizador RLA SAV
+      - key: DRIVE_WEBHOOK_URL         # URL del script de Google Drive (ver README: Excel en Google Drive)
+        sync: false
+      - key: DRIVE_WEBHOOK_TOKEN       # la misma clave puesta en el script
+        sync: false

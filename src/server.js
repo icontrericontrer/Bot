@@ -17,7 +17,9 @@ const msg = require('./messaging');
 const excel = require('./excel');
 const inbox = require('./inbox');
 const alerts = require('./alerts');
+const drive = require('./drive');
 
+const APP_NAME = process.env.APP_NAME || 'Cotizador RLA SAV';
 const app = express();
 app.use(express.json({ limit: '1mb' }));
 
@@ -41,11 +43,17 @@ app.use((req, res, next) => {
   const a = crypto.createHash('sha256').update(given).digest();
   const b = crypto.createHash('sha256').update(pass).digest();
   if (crypto.timingSafeEqual(a, b)) return next();
-  res.set('WWW-Authenticate', 'Basic realm="Cotizador", charset="UTF-8"');
+  res.set('WWW-Authenticate', `Basic realm="${APP_NAME}", charset="UTF-8"`);
   res.status(401).send('Acceso restringido');
 });
 
 app.use(express.static(path.join(__dirname, '..', 'public')));
+
+// Any successful change made in the app → update the Excel in Google Drive (debounced)
+app.use('/api', (req, res, next) => {
+  if (req.method !== 'GET') res.on('finish', () => { if (res.statusCode < 400 && !req.path.startsWith('/drive')) drive.scheduleSync(); });
+  next();
+});
 
 // ---------- helpers ----------
 const parseSupplier = (s) => s && { ...s, equipment_types: JSON.parse(s.equipment_types || '[]'), active: !!s.active };
@@ -131,7 +139,9 @@ async function notify(quote, supplier, kind, channels = { email: true, whatsapp:
 // ---------- config ----------
 app.get('/api/config', (req, res) => {
   res.json({
-    company: process.env.COMPANY_NAME || 'Cotizador',
+    appName: APP_NAME,
+    company: process.env.COMPANY_NAME || APP_NAME,
+    driveConfigured: drive.driveConfigured(),
     emailConfigured: msg.emailConfigured(),
     whatsappConfigured: msg.whatsappConfigured(),
     inboxConfigured: inbox.inboxConfigured(),
@@ -180,6 +190,21 @@ app.get('/api/suppliers', (req, res) => {
   const type = req.query.type ? String(req.query.type).toLowerCase() : null;
   res.json(type ? rows.filter((s) => s.equipment_types.some((t) => t.toLowerCase() === type)) : rows);
 });
+
+// Supplier card (from Status / Panel): contact data + track record
+app.get('/api/suppliers/:id/info', asyncH((req, res) => {
+  const s = getSupplier(req.params.id);
+  if (!s) throw bad('Proveedor no encontrado', 404);
+  const quotes = db.prepare(
+    `SELECT q.id, q.code, q.event_name, q.status AS quote_status, q.created_at, qs.status, qs.price, qs.responded_at
+     FROM quote_suppliers qs JOIN quotes q ON q.id = qs.quote_id WHERE qs.supplier_id = ? ORDER BY q.id DESC LIMIT 20`
+  ).all(s.id);
+  const t = db.prepare(
+    `SELECT COUNT(*) AS invited, SUM(CASE WHEN responded_at IS NOT NULL OR status = 'ganadora' THEN 1 ELSE 0 END) AS responded,
+       SUM(CASE WHEN status = 'ganadora' THEN 1 ELSE 0 END) AS won FROM quote_suppliers WHERE supplier_id = ?`
+  ).get(s.id);
+  res.json({ ...s, stats: { invited: t.invited || 0, responded: t.responded || 0, won: t.won || 0 }, quotes });
+}));
 
 app.post('/api/suppliers', asyncH((req, res) => {
   const p = supplierPayload(req.body || {});
@@ -255,8 +280,9 @@ async function createAndSendQuote(b) {
       )
       .run(
         String(b.event_name || ''), String(b.address || ''), b.needed_date || null, b.entry_at || null, b.exit_at || null,
-        b.logistics_delivery ? 1 : 0, b.logistics_delivery ? b.delivery_at || null : null,
-        b.logistics_pickup ? 1 : 0, b.logistics_pickup ? b.pickup_at || null : null,
+        // logistics: only yes/no; the times are the entry/exit times of the event
+        b.logistics_delivery ? 1 : 0, b.logistics_delivery ? b.entry_at || null : null,
+        b.logistics_pickup ? 1 : 0, b.logistics_pickup ? b.exit_at || null : null,
         String(b.notes || ''), JSON.stringify(items)
       );
     const qid = Number(r.lastInsertRowid);
@@ -574,6 +600,15 @@ app.get('/api/stats', (req, res) => {
   });
 });
 
+// ---------- Excel in Google Drive ----------
+app.get('/api/drive', (req, res) => res.json({ configured: drive.driveConfigured(), last: drive.lastSync() }));
+app.post('/api/drive/sync', asyncH(async (req, res) => {
+  if (!drive.driveConfigured()) throw bad('Google Drive no está configurado (falta DRIVE_WEBHOOK_URL y DRIVE_WEBHOOK_TOKEN)');
+  const r = await drive.syncNow({ force: true });
+  if (!r.ok) throw bad('No se pudo actualizar Drive: ' + r.error, 502);
+  res.json({ ...r, last: drive.lastSync() });
+}));
+
 app.use('/api', (req, res) => res.status(404).json({ error: 'Ruta no encontrada' }));
 
 const PORT = Number(process.env.PORT || 3000);
@@ -581,11 +616,12 @@ if (require.main === module) {
   // HOST=127.0.0.1 => only reachable through the tunnel/proxy on the same machine
   const HOST = process.env.HOST || '0.0.0.0';
   app.listen(PORT, HOST, () => {
-    console.log(`Cotizador escuchando en http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
+    console.log(`${APP_NAME} escuchando en http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
     if (!msg.emailConfigured()) console.log('⚠  SMTP no configurado: los correos se registrarán como "simulado".');
     if (!process.env.APP_PASSWORD) console.log('⚠  APP_PASSWORD vacío: la app no pide contraseña.');
     alerts.startHeartbeat();
     inbox.startPolling();
+    drive.startSync();
   });
 }
 

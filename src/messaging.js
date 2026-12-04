@@ -55,8 +55,8 @@ function detailRows(quote) {
   if (quote.entry_at) rows.push(['Entrada / montaje', fmtDate(quote.entry_at)]);
   if (quote.exit_at) rows.push(['Salida / desmontaje', fmtDate(quote.exit_at)]);
   const log = [];
-  if (quote.logistics_delivery) log.push('Ida (llevar el equipo)' + (quote.delivery_at ? ': ' + fmtDate(quote.delivery_at) : ''));
-  if (quote.logistics_pickup) log.push('Vuelta (retirar el equipo)' + (quote.pickup_at ? ': ' + fmtDate(quote.pickup_at) : ''));
+  if (quote.logistics_delivery) log.push('Ida (llevar el equipo para la entrada)');
+  if (quote.logistics_pickup) log.push('Vuelta (retirar el equipo a la salida)');
   rows.push(['Logística requerida', log.length ? log.join(' · ') : 'No (sin transporte)']);
   if (quote.notes) rows.push(['Observaciones', quote.notes]);
   return rows;
@@ -66,7 +66,7 @@ function layout(title, bodyHtml) {
   return `<!doctype html><html><body style="margin:0;background:#f4f5f7;font-family:Arial,Helvetica,sans-serif;color:#1f2933">
 <div style="max-width:620px;margin:0 auto;padding:24px 16px">
 <div style="background:#fff;border-radius:12px;padding:24px;border:1px solid #e4e7eb">
-<h2 style="margin:0 0 16px;font-size:20px;color:#0b5cad">${esc(title)}</h2>
+<h2 style="margin:0 0 16px;font-size:20px;color:#0b0b0c;border-left:4px solid #e30613;padding-left:10px">${esc(title)}</h2>
 ${bodyHtml}
 </div>
 <p style="font-size:12px;color:#7b8794;text-align:center;margin-top:16px">${esc(cfg().company)}</p>
