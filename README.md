@@ -85,6 +85,12 @@ El script instala Node y Tailscale, te pide las claves, prueba el correo, deja l
 - Respaldo: la base de datos está en `~/cotizador/data/` (Time Machine la respalda).
 - Usar tu propio dominio (ej. `cotizaciones.legadocondor.cl`): se hace con Cloudflare Tunnel en vez de Tailscale, pero requiere que el DNS del dominio esté en Cloudflare.
 
+## 📗 Carga masiva con Excel
+
+- **Proveedores → "Desde Excel"**: descarga la **plantilla** (con instrucciones y la lista de tipos de equipo), llénala y súbela con **Cargar Excel**. Verás una vista previa (nuevos, actualizados, errores por fila) antes de importar. Si un proveedor ya existe (mismo email o nombre) se actualiza en vez de duplicarse. **Exportar actuales** descarga tus proveedores en el mismo formato para editarlos y volver a subirlos.
+- **Hacer cotización → "Desde Excel"**: plantilla con **una fila por equipo**; las filas con el mismo *N° cotización* forman una solicitud, así puedes enviar varias cotizaciones de una vez. Listas desplegables para tipo de equipo y logística Sí/No. La vista previa muestra a qué proveedores irá cada una y no envía nada si hay errores. Con una sola cotización puedes elegir *Revisar en formulario*.
+- **Panel → Histórico → "⬇️ Excel"**: descarga todo el historial (estado, proveedores invitados, precios, adjudicado).
+
 ## Ejecutar en local
 
 Requiere Node.js 22.13 o superior.

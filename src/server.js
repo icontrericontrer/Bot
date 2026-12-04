@@ -14,6 +14,7 @@ if (fs.existsSync(envFile)) {
 const express = require('express');
 const { db, tx } = require('./db');
 const msg = require('./messaging');
+const excel = require('./excel');
 
 const app = express();
 app.use(express.json({ limit: '1mb' }));
@@ -207,8 +208,8 @@ app.get('/api/quotes/:id', (req, res) => {
   res.json(q);
 });
 
-app.post('/api/quotes', asyncH(async (req, res) => {
-  const b = req.body || {};
+/** Validate, store and send a quote request. Used by the form and by the Excel import. */
+async function createAndSendQuote(b) {
   const items = (Array.isArray(b.items) ? b.items : [])
     .map((i) => ({ type: String(i.type || '').trim(), model: String(i.model || '').trim(), quantity: Number(i.quantity) || 1 }))
     .filter((i) => i.type);
@@ -241,7 +242,11 @@ app.post('/api/quotes', asyncH(async (req, res) => {
   const channels = { email: b.send_email !== false, whatsapp: b.send_whatsapp !== false };
   const results = [];
   for (const s of suppliers) results.push({ supplier_id: s.id, company: s.company, ...(await notify(quote, s, 'solicitud', channels)) });
-  res.status(201).json({ quote: getQuote(id), results });
+  return { quote: getQuote(id), results };
+}
+
+app.post('/api/quotes', asyncH(async (req, res) => {
+  res.status(201).json(await createAndSendQuote(req.body || {}));
 }));
 
 /** Register a supplier's response (price/notes) */
@@ -333,6 +338,92 @@ app.delete('/api/quotes/:id', (req, res) => {
   db.prepare('DELETE FROM quotes WHERE id = ?').run(req.params.id);
   res.json({ ok: true });
 });
+
+// ---------- Excel: templates, import, export ----------
+const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const rawXlsx = express.raw({ type: () => true, limit: '10mb' });
+function sendXlsx(res, buffer, name) {
+  res.set('Content-Type', XLSX_TYPE);
+  res.set('Content-Disposition', `attachment; filename="${name}"`);
+  res.send(Buffer.from(buffer));
+}
+function allTypes() {
+  const base = db.prepare('SELECT name FROM equipment_types').all().map((r) => r.name);
+  const fromSuppliers = db.prepare('SELECT equipment_types FROM suppliers WHERE active = 1').all().flatMap((r) => JSON.parse(r.equipment_types));
+  const map = new Map();
+  for (const t of [...base, ...fromSuppliers]) if (t && !map.has(t.toLowerCase())) map.set(t.toLowerCase(), t);
+  return [...map.values()].sort((a, b) => a.localeCompare(b, 'es'));
+}
+const activeSuppliers = () => db.prepare('SELECT * FROM suppliers WHERE active = 1 ORDER BY company').all().map(parseSupplier);
+const today = () => new Date().toISOString().slice(0, 10);
+
+app.get('/api/excel/proveedores/plantilla', asyncH(async (req, res) => {
+  const withData = req.query.datos === '1';
+  const list = withData ? db.prepare('SELECT * FROM suppliers ORDER BY company').all().map(parseSupplier) : [];
+  sendXlsx(res, await excel.supplierWorkbook(allTypes(), list), withData ? `proveedores-${today()}.xlsx` : 'plantilla-proveedores.xlsx');
+}));
+
+app.post('/api/excel/proveedores', rawXlsx, asyncH(async (req, res) => {
+  if (!req.body?.length) throw bad('No llegó ningún archivo');
+  const { rows, errors } = await excel.parseSuppliers(req.body, allTypes());
+  const all = db.prepare('SELECT * FROM suppliers').all().map(parseSupplier);
+  const findExisting = (r) =>
+    (r.email && all.find((s) => s.email && s.email.toLowerCase() === r.email.toLowerCase())) ||
+    all.find((s) => excel.norm(s.company) === excel.norm(r.company));
+  const plan = rows.map((r) => ({ ...r, existing: findExisting(r) || null }));
+  const dry = req.query.dry === '1';
+  if (!dry) {
+    tx(() => {
+      const ins = db.prepare('INSERT INTO suppliers (company, contact, email, phone, whatsapp, equipment_types, active) VALUES (?,?,?,?,?,?,?)');
+      const upd = db.prepare('UPDATE suppliers SET company=?, contact=?, email=?, phone=?, whatsapp=?, equipment_types=?, active=? WHERE id=?');
+      const addType = db.prepare('INSERT OR IGNORE INTO equipment_types (name) VALUES (?)');
+      for (const r of plan) {
+        for (const t of r.equipment_types) addType.run(t);
+        const e = r.existing;
+        if (e) {
+          const keep = (v, old) => (v ? v : old || '');
+          upd.run(r.company, keep(r.contact, e.contact), keep(r.email, e.email), keep(r.phone, e.phone), keep(r.whatsapp, e.whatsapp),
+            JSON.stringify(r.equipment_types.length ? r.equipment_types : e.equipment_types), r.active === null ? (e.active ? 1 : 0) : r.active ? 1 : 0, e.id);
+        } else {
+          ins.run(r.company, r.contact, r.email, r.phone, r.whatsapp, JSON.stringify(r.equipment_types), r.active === false ? 0 : 1);
+        }
+      }
+    });
+  }
+  res.json({
+    dry,
+    created: plan.filter((r) => !r.existing).length,
+    updated: plan.filter((r) => r.existing).length,
+    rows: plan.map((r) => ({ row: r._row, company: r.company, email: r.email, contact: r.contact, equipment_types: r.equipment_types, action: r.existing ? 'actualizar' : 'nuevo' })),
+    errors,
+  });
+}));
+
+app.get('/api/excel/cotizaciones/plantilla', asyncH(async (req, res) => {
+  sendXlsx(res, await excel.quoteWorkbook(allTypes(), activeSuppliers()), 'plantilla-cotizaciones.xlsx');
+}));
+
+app.post('/api/excel/cotizaciones', rawXlsx, asyncH(async (req, res) => {
+  if (!req.body?.length) throw bad('No llegó ningún archivo');
+  const { quotes, errors } = await excel.parseQuotes(req.body, { suppliers: activeSuppliers(), knownTypes: allTypes() });
+  const dry = req.query.dry === '1';
+  if (dry) return res.json({ dry, quotes, errors });
+  if (errors.length || quotes.some((q) => q.errors.length)) throw bad('El archivo tiene errores; corrígelos antes de enviar');
+  if (!quotes.length) throw bad('El archivo no tiene cotizaciones');
+  const channels = { send_email: req.query.email !== '0', send_whatsapp: req.query.whatsapp !== '0' };
+  const addType = db.prepare('INSERT OR IGNORE INTO equipment_types (name) VALUES (?)');
+  const sent = [];
+  for (const q of quotes) {
+    for (const i of q.items) addType.run(i.type);
+    sent.push(await createAndSendQuote({ ...q, ...channels }));
+  }
+  res.status(201).json({ dry, sent });
+}));
+
+app.get('/api/excel/historial', asyncH(async (req, res) => {
+  const ids = db.prepare('SELECT id FROM quotes ORDER BY id DESC').all().map((r) => r.id);
+  sendXlsx(res, await excel.historyWorkbook(ids.map(getQuote)), `historial-cotizaciones-${today()}.xlsx`);
+}));
 
 // ---------- stats (panel / funnel) ----------
 app.get('/api/stats', (req, res) => {

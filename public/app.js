@@ -32,6 +32,7 @@
 
   function openSheet(html, onMount) {
     const s = $('#sheet');
+    $('#toast').hidden = true;
     s.innerHTML = html;
     s.hidden = false;
     $('#sheetBackdrop').hidden = false;
@@ -167,6 +168,8 @@
           <code>equipo · modelo · cantidad · evento · dirección · fecha · entrada / montaje · salida / desmontaje · ida / entrega · vuelta / retiro · ida y vuelta · notas · proveedores (nombres o "todos")</code>
         </details>
       </div>
+
+      ${excelBar('api/excel/cotizaciones/plantilla')}
 
       <form id="quoteForm" autocomplete="off">
         <div class="card">
@@ -346,6 +349,7 @@
       });
     });
     $('#applyDictation').addEventListener('click', applyDictation);
+    bindXlsxInput(view, quoteImportPreview);
 
     formEl.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -361,7 +365,7 @@
         const res = await api('/quotes', { method: 'POST', body: { ...form, items, supplier_ids: [...form.supplier_ids] } });
         form = newQuoteState();
         manuallyDeselected = new Set();
-        showSendResults(res.quote, res.results, 'solicitud', 'Cotización ' + res.quote.code + ' enviada');
+        showSendResults([res], 'solicitud', 'Cotización ' + res.quote.code + ' enviada');
         refreshBadge();
         renderNew();
       } catch (err) {
@@ -401,31 +405,71 @@
     toast(found.length ? '✓ Completado: ' + found.join(', ') + '. Revisa antes de enviar.' : 'No entendí datos. Usa palabras clave como "equipo", "modelo", "cantidad"…', !found.length);
   }
 
-  async function showSendResults(quote, results, kind, title) {
+  /** batches: [{ quote, results }] – one per quote sent */
+  async function showSendResults(batches, kind, title) {
     const waLinks = {};
-    const needManualWa = results.filter((r) => r.whatsapp && r.whatsapp.status === 'simulado');
-    await Promise.all(needManualWa.map(async (r) => {
-      const sid = r.supplier_id || quote.suppliers.find((s) => s.company === r.company)?.supplier_id;
-      const k = r.kind || kind;
-      try { waLinks[r.company] = (await api(`/quotes/${quote.id}/whatsapp/${sid}?kind=${k}`)).url; } catch (_) {}
-    }));
+    await Promise.all(batches.flatMap(({ quote, results }) => results
+      .filter((r) => r.whatsapp && r.whatsapp.status === 'simulado')
+      .map(async (r) => {
+        const sid = r.supplier_id || quote.suppliers.find((s) => s.company === r.company)?.supplier_id;
+        try { waLinks[quote.id + ':' + r.company] = (await api(`/quotes/${quote.id}/whatsapp/${sid}?kind=${r.kind || kind}`)).url; } catch (_) {}
+      })));
+    const many = batches.length > 1;
     openSheet(`
       <h3>✅ ${esc(title)}</h3>
       ${!config.emailConfigured ? '<div class="notice">El email aún no está configurado (SMTP), por eso no se envió realmente. Revisa el README para activarlo.</div>' : ''}
-      <ul class="result-list">${results.map((r) => `
-        <li><strong>${esc(r.company)}</strong>${r.kind ? ` <span class="muted small">(${r.kind === 'aprobacion' ? 'aprobación' : r.kind === 'rechazo' ? 'agradecimiento' : r.kind})</span>` : ''}
-          <div class="small" style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-            ${r.email ? `✉️ ${badge(r.email.status)}` : ''}
-            ${r.whatsapp ? `💬 ${r.whatsapp.status === 'simulado' && waLinks[r.company] ? `<a class="btn ok small" target="_blank" rel="noopener" href="${esc(waLinks[r.company])}">Enviar por WhatsApp</a>` : badge(r.whatsapp.status)}` : ''}
-          </div>
-          ${[r.email, r.whatsapp].filter((x) => x && x.status === 'error').map((x) => `<div class="small" style="color:var(--bad)">${esc(x.error)}</div>`).join('')}
-        </li>`).join('')}</ul>
-      <div class="btn-row"><a class="btn" href="#/cotizacion/${quote.id}" id="goDetail">Ver cotización</a><button class="btn primary" id="closeRes">Listo</button></div>`,
+      ${batches.map(({ quote, results }) => `
+        ${many ? `<div class="label" style="margin-top:8px"><a href="#/cotizacion/${quote.id}" class="goDetail">${esc(quote.code)}</a> ${esc(quote.event_name || '')}</div>` : ''}
+        <ul class="result-list">${results.map((r) => {
+          const wa = waLinks[quote.id + ':' + r.company];
+          return `
+          <li><strong>${esc(r.company)}</strong>${r.kind ? ` <span class="muted small">(${r.kind === 'aprobacion' ? 'aprobación' : r.kind === 'rechazo' ? 'agradecimiento' : r.kind})</span>` : ''}
+            <div class="small" style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+              ${r.email ? `✉️ ${badge(r.email.status)}` : ''}
+              ${r.whatsapp ? `💬 ${r.whatsapp.status === 'simulado' && wa ? `<a class="btn ok small" target="_blank" rel="noopener" href="${esc(wa)}">Enviar por WhatsApp</a>` : badge(r.whatsapp.status)}` : ''}
+            </div>
+            ${[r.email, r.whatsapp].filter((x) => x && x.status === 'error').map((x) => `<div class="small" style="color:var(--bad)">${esc(x.error)}</div>`).join('')}
+          </li>`;
+        }).join('')}</ul>`).join('')}
+      <div class="btn-row">${many ? '<a class="btn goDetail" href="#/status">Ver en Status</a>' : `<a class="btn goDetail" href="#/cotizacion/${batches[0].quote.id}">Ver cotización</a>`}<button class="btn primary" id="closeRes">Listo</button></div>`,
     (s) => {
       $('#closeRes', s).addEventListener('click', closeSheet);
-      $('#goDetail', s).addEventListener('click', closeSheet);
+      $$('.goDetail', s).forEach((a) => a.addEventListener('click', closeSheet));
     });
   }
+
+  // ---------- Excel helpers ----------
+  function excelBar(templateHref, extra = '') {
+    return `
+      <div class="card excel-card">
+        <h3>📗 Desde Excel</h3>
+        <p class="muted small" style="margin:-6px 0 10px">Descarga la plantilla, llénala en tu computador o celular y cárgala aquí. Verás una vista previa antes de guardar.</p>
+        <div class="btn-row">
+          <a class="btn small" href="${templateHref}" download>⬇️ Plantilla</a>
+          ${extra}
+          <label class="btn small primary" style="cursor:pointer">⬆️ Cargar Excel<input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" class="xlsxInput" hidden></label>
+        </div>
+      </div>`;
+  }
+
+  async function uploadXlsx(path, file) {
+    const r = await fetch('api' + path, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file, credentials: 'same-origin' });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || 'Error ' + r.status);
+    return data;
+  }
+
+  function bindXlsxInput(root, onFile) {
+    $$('.xlsxInput', root).forEach((inp) => inp.addEventListener('change', async () => {
+      const file = inp.files[0];
+      inp.value = '';
+      if (!file) return;
+      if (!/\.xlsx$/i.test(file.name)) return toast('El archivo debe ser .xlsx (en Excel: Guardar como → Libro de Excel)', true);
+      try { await onFile(file); } catch (e) { toast(e.message, true); }
+    }));
+  }
+
+  const errorList = (errs) => errs.length ? `<div class="notice" style="background:var(--bad-soft);color:var(--bad)"><b>${errs.length} problema${errs.length > 1 ? 's' : ''}:</b><ul style="margin:6px 0 0;padding-left:18px">${errs.map((e) => `<li>${esc(e)}</li>`).join('')}</ul></div>` : '';
 
   // ================= PROVEEDORES =================
   async function renderSuppliers() {
@@ -449,6 +493,7 @@
     };
     view.innerHTML = `
       <button class="btn primary block big" id="addSup" style="margin-bottom:12px">+ Agregar proveedor</button>
+      ${excelBar('api/excel/proveedores/plantilla', list.length ? '<a class="btn small" href="api/excel/proveedores/plantilla?datos=1" download>⬇️ Exportar actuales</a>' : '')}
       <div class="row" style="margin-bottom:12px">
         <input type="search" id="supSearch" placeholder="🔎 Buscar proveedor…">
         <select id="supType"><option value="">Todos los equipos</option>${types.map((t) => `<option>${esc(t)}</option>`).join('')}</select>
@@ -459,6 +504,7 @@
         <div class="input-wrap"><input type="text" id="newType" placeholder="Nuevo tipo de equipo"><button class="btn small" id="addType">Agregar</button></div>
       </details>`;
     $('#addSup').addEventListener('click', () => supplierSheet(null));
+    bindXlsxInput(view, supplierImportPreview);
     $('#supSearch').addEventListener('input', (e) => { filter = e.target.value; draw(); });
     $('#supType').addEventListener('change', (e) => { typeFilter = e.target.value; draw(); });
     const drawTypes = () => {
@@ -480,6 +526,99 @@
     });
     drawTypes();
     draw();
+  }
+
+  async function supplierImportPreview(file) {
+    toast('Leyendo archivo…');
+    const p = await uploadXlsx('/excel/proveedores?dry=1', file);
+    openSheet(`
+      <h3>📗 Vista previa: ${esc(file.name)}</h3>
+      <div class="kpis" style="margin:0 0 12px">
+        <div class="kpi"><b style="color:var(--ok)">${p.created}</b><span>Nuevos</span></div>
+        <div class="kpi"><b style="color:var(--primary)">${p.updated}</b><span>Se actualizan</span></div>
+        <div class="kpi"><b style="color:var(--bad)">${p.errors.length}</b><span>Con error</span></div>
+      </div>
+      ${errorList(p.errors)}
+      ${p.errors.length && p.rows.length ? '<p class="small muted">Las filas con error se omitirán. Puedes corregirlas y volver a cargar el archivo después.</p>' : ''}
+      ${p.rows.map((r) => `
+        <div class="list-item">
+          <div class="top"><strong>${esc(r.company)}</strong><span class="status ${r.action === 'nuevo' ? 'st-adjudicada' : 'st-respondida'}">${r.action === 'nuevo' ? 'Nuevo' : 'Actualizar'}</span></div>
+          <div class="meta">Fila ${r.row} · ${esc(r.contact || '—')}${r.email ? ' · ' + esc(r.email) : ''}</div>
+          <div class="chips" style="margin-top:6px">${r.equipment_types.map((t) => `<span class="chip">${esc(t)}</span>`).join('') || '<span class="muted small">Sin tipos de equipo</span>'}</div>
+        </div>`).join('') || '<div class="empty">No hay proveedores válidos en el archivo.</div>'}
+      <div class="btn-row" style="margin-top:12px">
+        <button class="btn" id="impNo">Cancelar</button>
+        ${p.rows.length ? `<button class="btn primary" id="impYes">Importar ${p.rows.length} proveedor${p.rows.length > 1 ? 'es' : ''}</button>` : ''}
+      </div>`,
+    (sh) => {
+      $('#impNo', sh).addEventListener('click', closeSheet);
+      $('#impYes', sh)?.addEventListener('click', async (e) => {
+        e.target.disabled = true;
+        try {
+          const r = await uploadXlsx('/excel/proveedores', file);
+          closeSheet();
+          toast(`✓ ${r.created} nuevo(s), ${r.updated} actualizado(s)`);
+          renderSuppliers();
+        } catch (err) { toast(err.message, true); e.target.disabled = false; }
+      });
+    });
+  }
+
+  async function quoteImportPreview(file) {
+    toast('Leyendo archivo…');
+    const p = await uploadXlsx('/excel/cotizaciones?dry=1', file);
+    const bad = p.errors.length + p.quotes.filter((q) => q.errors.length).length;
+    const log = (q) => [q.logistics_delivery && `Ida ${fmtDate(q.delivery_at)}`, q.logistics_pickup && `Vuelta ${fmtDate(q.pickup_at)}`].filter(Boolean).join(' · ') || 'Sin logística';
+    openSheet(`
+      <h3>📗 ${p.quotes.length} cotizaci${p.quotes.length === 1 ? 'ón' : 'ones'} en ${esc(file.name)}</h3>
+      ${errorList(p.errors)}
+      ${bad ? '<div class="notice">Corrige en el Excel lo marcado en rojo y vuelve a cargarlo. No se enviará nada hasta que todo esté bien.</div>' : ''}
+      ${p.quotes.map((q) => `
+        <div class="sup-row" style="${q.errors.length ? 'border-color:var(--bad)' : ''}">
+          <div class="top" style="display:flex;justify-content:space-between;gap:8px"><strong>N° ${esc(q.group)} ${esc(q.event_name)}</strong><span class="muted small">fila${q.rows.length > 1 ? 's' : ''} ${q.rows.join(', ')}</span></div>
+          <dl class="kv" style="margin-top:6px">
+            <dt>Equipos</dt><dd>${q.items.map((i) => `${esc(i.quantity)}× ${esc(i.type)}${i.model ? ' – ' + esc(i.model) : ''}`).join('<br>') || '—'}</dd>
+            ${q.address ? `<dt>Dirección</dt><dd>${esc(q.address)}</dd>` : ''}
+            <dt>Se necesita</dt><dd>${fmtDate(q.needed_date)}</dd>
+            ${q.entry_at || q.exit_at ? `<dt>Entrada</dt><dd>${fmtDate(q.entry_at)}</dd><dt>Salida</dt><dd>${fmtDate(q.exit_at)}</dd>` : ''}
+            <dt>Logística</dt><dd>${log(q)}</dd>
+            <dt>Enviar a</dt><dd>${q.supplier_names.map(esc).join(', ') || '—'}</dd>
+          </dl>
+          ${q.errors.length ? `<div class="small" style="color:var(--bad);margin-top:6px">⚠️ ${q.errors.map(esc).join('<br>⚠️ ')}</div>` : ''}
+        </div>`).join('')}
+      ${!bad && p.quotes.length ? `
+        <label class="toggle checked"><input type="checkbox" id="impEmail" checked><span class="t"><strong>✉️ Email</strong></span></label>
+        <label class="toggle checked"><input type="checkbox" id="impWa" checked><span class="t"><strong>💬 WhatsApp</strong></span></label>` : ''}
+      <div class="btn-row" style="margin-top:12px">
+        <button class="btn" id="impNo">Cancelar</button>
+        ${!bad && p.quotes.length === 1 ? '<button class="btn" id="impForm">Revisar en formulario</button>' : ''}
+        ${!bad && p.quotes.length ? `<button class="btn primary" id="impYes">Enviar ${p.quotes.length > 1 ? p.quotes.length + ' cotizaciones' : 'cotización'}</button>` : ''}
+      </div>`,
+    (sh) => {
+      $('#impNo', sh).addEventListener('click', closeSheet);
+      $$('.toggle input', sh).forEach((c) => c.addEventListener('change', () => c.closest('.toggle').classList.toggle('checked', c.checked)));
+      $('#impForm', sh)?.addEventListener('click', () => {
+        const q = p.quotes[0];
+        form = { ...newQuoteState(), ...q, items: q.items.map((i) => ({ ...i })), supplier_ids: new Set(q.supplier_ids),
+          delivery_at: q.delivery_at || '', pickup_at: q.pickup_at || '', entry_at: q.entry_at || '', exit_at: q.exit_at || '', needed_date: q.needed_date || '' };
+        manuallyDeselected = new Set(suppliers.filter((s) => !q.supplier_ids.includes(s.id)).map((s) => s.id));
+        for (const it of q.items) if (!types.some((t) => t.toLowerCase() === it.type.toLowerCase())) types.push(it.type);
+        closeSheet();
+        drawNew();
+        toast('Formulario completado desde el Excel. Revisa y envía.');
+      });
+      $('#impYes', sh)?.addEventListener('click', async (e) => {
+        const qs = `?email=${$('#impEmail', sh).checked ? 1 : 0}&whatsapp=${$('#impWa', sh).checked ? 1 : 0}`;
+        e.target.disabled = true;
+        e.target.innerHTML = '<span class="spinner"></span> Enviando…';
+        try {
+          const r = await uploadXlsx('/excel/cotizaciones' + qs, file);
+          closeSheet();
+          refreshBadge();
+          showSendResults(r.sent, 'solicitud', r.sent.length > 1 ? `${r.sent.length} cotizaciones enviadas` : `Cotización ${r.sent[0].quote.code} enviada`);
+        } catch (err) { toast(err.message, true); e.target.disabled = false; e.target.textContent = 'Enviar'; }
+      });
+    });
   }
 
   function supplierSheet(s) {
@@ -602,7 +741,7 @@
       </div>` : ''}
 
       <div class="card">
-        <h3>Histórico</h3>
+        <h3 style="justify-content:space-between">Histórico ${quotes.length ? '<a class="btn small" href="api/excel/historial" download>⬇️ Excel</a>' : ''}</h3>
         <input type="search" id="histSearch" placeholder="🔎 Buscar por código, evento, equipo, proveedor…" style="margin-bottom:10px">
         <div class="seg" id="histSeg">
           <button data-f="" class="on">Todas (${quotes.length})</button>
@@ -741,7 +880,7 @@
             const r = await api(`/quotes/${q.id}/award`, { method: 'POST', body: { supplier_id: winner.supplier_id, notify_others: notifyOthers, send_whatsapp: $('#awWa', s).checked } });
             closeSheet();
             refreshBadge();
-            showSendResults(r.quote, r.results, 'aprobacion', `${q.code} adjudicada a ${winner.company}`);
+            showSendResults([r], 'aprobacion', `${q.code} adjudicada a ${winner.company}`);
             after();
           } catch (err) { toast(err.message, true); e.target.disabled = false; e.target.textContent = 'Confirmar y enviar'; }
         });
