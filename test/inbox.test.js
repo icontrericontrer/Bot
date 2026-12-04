@@ -38,6 +38,8 @@ test('extractPrice', () => {
   assert.equal(inbox.extractPrice('Tenemos disponibilidad, llámeme al +56 9 1234 5678'), null);
   assert.equal(inbox.extractPrice('Son 4 pantallas para el 15/12/2026'), null);
   assert.equal(inbox.extractPrice('Unitario $100.000, total $400.000'), '$400.000');
+  assert.equal(inbox.extractPrice('Tengo dispoble a 2000$'), '2000$');
+  assert.equal(inbox.extractPrice('Tengo disponible a 10.000$ + IVA'), '10.000$ + IVA');
 });
 
 test('stripQuoted', () => {
@@ -119,4 +121,20 @@ test('respuestas de proveedores actualizan el funnel', async () => {
   // sin configuración IMAP
   const chk = (await call('/inbox/check', 'POST')).data;
   assert.equal(chk.ok, false);
+});
+
+test('respuesta desde nuestra propia casilla cuando es proveedor de la cotización', async () => {
+  const own = 'ignacio@legadocondor.cl';
+  const me = (await call('/suppliers', 'POST', { company: 'Proveedor Interno', email: 'Ignacio@legadocondor.cl', equipment_types: ['Audio'] })).data;
+  const q = (await call('/quotes', 'POST', { items: [{ type: 'Audio', quantity: 20 }], event_name: 'ClaroVTR', supplier_ids: [me.id], send_whatsapp: false })).data.quote;
+  // la solicitud original (enviada por nosotros) se sigue ignorando
+  let r = await inbox.processRaw(eml({ from: `Ignacio <${own}>`, subject: `Solicitud de cotización ${q.code} – ClaroVTR`, body: 'Le solicitamos una cotización' }), { ownAddress: own });
+  assert.equal(r.status, 'ignored');
+  // la respuesta sí se registra
+  r = await inbox.processRaw(eml({ from: `Ignacio <${own}>`, subject: `Re: Solicitud de cotización ${q.code} – ClaroVTR`, body: 'Tengo disponible a 10000$\nEnviado desde mi iPhone' }), { ownAddress: own });
+  assert.equal(r.status, 'saved');
+  assert.equal(r.supplierId, me.id);
+  // nuestras respuestas a otra cotización donde no somos proveedor se ignoran
+  r = await inbox.processRaw(eml({ from: `Ignacio <${own}>`, subject: 'Re: Solicitud de cotización COT-0001 – Feria', body: 'Gracias' }), { ownAddress: own });
+  assert.equal(r.status, 'ignored');
 });

@@ -54,7 +54,7 @@ function stripQuoted(text) {
   return joined.replace(/\n{3,}/g, '\n\n').trim();
 }
 
-const AMOUNT = String.raw`(?:(?:US\$|USD|CLP|UF|\$|€|EUR)\s*)?\d{1,3}(?:[.,\s]\d{3})+(?:[.,]\d{1,2})?(?:\s*(?:UF|USD|CLP|pesos|d[oó]lares)\b)?|(?:US\$|USD|CLP|UF|\$|€|EUR)\s*\d+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?\s*(?:UF|USD|CLP|pesos|d[oó]lares)`;
+const AMOUNT = String.raw`(?:(?:US\$|USD|CLP|UF|\$|€|EUR)\s*)?\d{1,3}(?:[.,\s]\d{3})+(?:[.,]\d{1,2})?(?:\s*(?:(?:UF|USD|CLP|pesos|d[oó]lares)\b|\$|€))?|(?:US\$|USD|CLP|UF|\$|€|EUR)\s*\d+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?\s*(?:(?:UF|USD|CLP|pesos|d[oó]lares)\b|\$|€)`;
 
 function amountValue(s) {
   const digits = s.replace(/[^\d.,]/g, '');
@@ -163,9 +163,6 @@ function findSupplier(addr, quoteId) {
   return null;
 }
 
-/**
- * Process one raw RFC822 message. Returns { status: 'saved' | 'ignored' | 'duplicate', reason?, replyId? }
- */
 // ---------- possible replies without a quote code ----------
 const KEYWORDS = /\b(cotizaci[oó]n|cotizamos|cotizar|presupuesto|propuesta|precio|valor|tarifa|arriendo|disponibilidad|oferta|quote)\b/i;
 const PUBLIC_DOMAINS = /^(gmail|googlemail|hotmail|outlook|live|yahoo|icloud|me|msn|aol|proton(mail)?)\./i;
@@ -263,6 +260,22 @@ function markResponded(quoteId, supplierId, receivedAt, price, body) {
 const htmlToText = (h) => String(h || '').replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/p>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ');
 
 /**
+ * Our own mailbox address is normally ignored (it's what we send from). The exception: that same
+ * address is registered as a supplier of the quote and this message is a reply ("Re:" / In-Reply-To)
+ * carrying the quote code — e.g. a supplier that shares the mailbox, or a test.
+ */
+function ownAddressIsSupplierReply(parsed, fromAddr) {
+  const subject = String(parsed.subject || '');
+  const isReply = /^\s*(re|rv|aw|sv)\s*:/i.test(subject) || !!parsed.inReplyTo;
+  const code = (subject.match(CODE_RE) || [])[0];
+  if (!isReply || !code) return false;
+  return !!db.prepare(
+    `SELECT 1 FROM quotes q JOIN quote_suppliers qs ON qs.quote_id = q.id JOIN suppliers s ON s.id = qs.supplier_id
+     WHERE upper(q.code) = ? AND lower(s.email) = ?`
+  ).get(code.toUpperCase(), fromAddr);
+}
+
+/**
  * Process one raw RFC822 message. Returns { status: 'saved' | 'candidate' | 'bounce' | 'ignored' | 'duplicate', ... }
  */
 async function processRaw(raw, { ownAddress = cfg().user } = {}) {
@@ -270,7 +283,9 @@ async function processRaw(raw, { ownAddress = cfg().user } = {}) {
   const from = parsed.from?.value?.[0] || {};
   const fromAddr = String(from.address || '').toLowerCase();
   if (!fromAddr) return { status: 'ignored', reason: 'sin remitente' };
-  if (ownAddress && fromAddr === ownAddress.toLowerCase()) return { status: 'ignored', reason: 'enviado por nosotros' };
+  if (ownAddress && fromAddr === ownAddress.toLowerCase() && !ownAddressIsSupplierReply(parsed, fromAddr)) {
+    return { status: 'ignored', reason: 'enviado por nosotros' };
+  }
   if (isBounce(parsed, fromAddr)) return handleBounce(parsed, raw);
   if (/mailer-daemon|postmaster|no-?reply/i.test(fromAddr)) return { status: 'ignored', reason: 'automático' };
   if (isAutoReply(parsed)) return { status: 'ignored', reason: 'respuesta automática' };
