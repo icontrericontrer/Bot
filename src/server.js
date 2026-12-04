@@ -16,12 +16,20 @@ const { db, tx } = require('./db');
 const msg = require('./messaging');
 const excel = require('./excel');
 const inbox = require('./inbox');
+const alerts = require('./alerts');
 
 const app = express();
 app.use(express.json({ limit: '1mb' }));
 
 // Health check for the hosting platform (no auth, no data)
-app.get('/healthz', (req, res) => res.json({ ok: true }));
+app.get('/healthz', (req, res) => {
+  try {
+    db.prepare('SELECT 1').get();
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: 'base de datos' });
+  }
+});
 
 // ---------- auth (HTTP Basic, only if APP_PASSWORD is set) ----------
 app.use((req, res, next) => {
@@ -97,12 +105,23 @@ async function notify(quote, supplier, kind, channels = { email: true, whatsapp:
     const r = await msg.sendEmail(supplier.email, tpl);
     log.run(quote.id, supplier.id, 'email', kind, supplier.email || '', tpl.subject, r.status, r.error || null);
     results.email = r;
+    if (r.status === 'error') {
+      const auth = /535|auth|credentials|password|login/i.test(r.error || '');
+      alerts.alert(auth ? 'smtp-auth' : `email-error:${supplier.id}`,
+        auth ? 'El correo no puede enviar: la contraseña de Google fue rechazada' : `No se pudo enviar un email a ${supplier.company}`,
+        `${quote.code} – ${tpl.subject}\nPara: ${supplier.email}\nError: ${r.error}` +
+        (auth ? '\n\nCrea una nueva contraseña de aplicación y ponla en SMTP_PASS (Render → Environment).' : ''),
+        { throttleMinutes: auth ? 120 : 30 }).catch(() => {});
+    }
   }
   if (channels.whatsapp) {
     const phone = supplier.whatsapp || supplier.phone;
     const r = await msg.sendWhatsapp(phone, tpl.text);
     log.run(quote.id, supplier.id, 'whatsapp', kind, phone || '', tpl.subject, r.status, r.error || null);
     results.whatsapp = r;
+    if (r.status === 'error') {
+      alerts.alert('whatsapp-error', 'No se pudo enviar un WhatsApp', `${quote.code} → ${supplier.company} (${phone})\nError: ${r.error}`, { level: 'warning' }).catch(() => {});
+    }
   }
   return results;
 }
@@ -114,6 +133,7 @@ app.get('/api/config', (req, res) => {
     emailConfigured: msg.emailConfigured(),
     whatsappConfigured: msg.whatsappConfigured(),
     inboxConfigured: inbox.inboxConfigured(),
+    adminEmail: alerts.adminEmail(),
   });
 });
 
@@ -468,6 +488,19 @@ app.get('/api/replies/:id/files/:i', (req, res) => {
   res.sendFile(file);
 });
 
+// ---------- admin alerts ----------
+app.get('/api/alerts', (req, res) => {
+  res.json({ admin: alerts.adminEmail(), unseen: alerts.listAlerts({ onlyUnseen: true }).length, alerts: alerts.listAlerts({ limit: 30 }) });
+});
+app.post('/api/alerts/seen', (req, res) => {
+  alerts.markSeen();
+  res.json({ ok: true });
+});
+app.post('/api/alerts/test', asyncH(async (req, res) => {
+  const r = await alerts.alert(`prueba-${Date.now()}`, 'Prueba de aviso al administrador', 'Si recibes este correo, los avisos automáticos funcionan.', { level: 'info', throttleMinutes: 0 });
+  res.json(r);
+}));
+
 // ---------- stats (panel / funnel) ----------
 app.get('/api/stats', (req, res) => {
   const one = (sql, ...p) => db.prepare(sql).get(...p).n;
@@ -519,6 +552,7 @@ if (require.main === module) {
     console.log(`Cotizador escuchando en http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
     if (!msg.emailConfigured()) console.log('⚠  SMTP no configurado: los correos se registrarán como "simulado".');
     if (!process.env.APP_PASSWORD) console.log('⚠  APP_PASSWORD vacío: la app no pide contraseña.');
+    alerts.startHeartbeat();
     inbox.startPolling();
   });
 }

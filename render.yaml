@@ -38,3 +38,5 @@ services:
         value: "Ignacio – Legado Cóndor <ignacio@legadocondor.cl>"
       - key: MAIL_BCC
         value: ignacio@legadocondor.cl
+      - key: ADMIN_EMAIL               # recibe los avisos de fallas
+        value: ignacio@legadocondor.cl

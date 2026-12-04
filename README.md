@@ -105,6 +105,28 @@ La app revisa la bandeja de entrada de la casilla que envía (ignacio@legadocond
 En **Status** está el botón "Revisar ahora". Variables opcionales: `MAIL_POLL_MINUTES` (frecuencia), `IMAP_HOST`/`IMAP_USER`/`IMAP_PASS` (si la casilla que recibe es otra), `IMAP_DISABLED=true` para apagarlo.
 Limitación: el precio se lee del texto del correo; si solo viene dentro del PDF, ábrelo y anótalo.
 
+## 🔔 Avisos al administrador
+
+La app envía un email a `ADMIN_EMAIL` (ignacio@legadocondor.cl) cuando:
+
+| Situación | Aviso |
+|---|---|
+| Un email a un proveedor **no se pudo enviar** | Inmediato (máx. 1 cada 30 min por proveedor) |
+| Google **rechaza la contraseña** del correo | Inmediato (se guarda en la app; ver nota) |
+| Un email **rebotó / no le llegó** al proveedor (dirección inexistente, casilla llena…) | Inmediato, con la cotización y el motivo. El mensaje queda marcado "No le llegó" |
+| La app **no puede leer la bandeja** (3 intentos seguidos fallidos) | 1 aviso |
+| La app **tuvo un error grave** y se reinició | Inmediato |
+| La app **estuvo detenida** más de 10 min y volvió | Al volver, con el horario de la caída |
+| Un WhatsApp no se pudo enviar | Inmediato |
+
+En la app: Inicio → "🔔 Avisos al administrador" muestra el historial y tiene **Enviar aviso de prueba**. Si hay avisos sin revisar aparece una franja roja en el inicio.
+
+**Nota:** si lo que falla es el propio correo (contraseña rechazada), el aviso no puede salir por email; queda en la app. Y si el servidor completo se cae, la app no puede avisar de sí misma: para eso usa un vigilante externo (abajo).
+
+### Vigilancia externa (si el servidor se cae)
+1. **Render**: Account Settings → Notifications → *Only failure notifications* (email cuando falla un deploy o el servicio).
+2. **UptimeRobot** (gratis): crea un monitor HTTP(s) a `https://TU-APP.onrender.com/healthz` cada 5 min con alerta por email a ignacio@legadocondor.cl. `/healthz` no requiere contraseña y verifica que la app y la base de datos respondan.
+
 ## Ejecutar en local
 
 Requiere Node.js 22.13 o superior.

@@ -1,5 +1,5 @@
 // Service worker: caches the app shell so it opens fast; API calls always go to the network.
-const CACHE = 'cotizador-v3';
+const CACHE = 'cotizador-v4';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'voice.js', 'icon.svg', 'manifest.webmanifest'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).catch(() => {}));

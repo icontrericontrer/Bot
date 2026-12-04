@@ -59,7 +59,7 @@
   const STATUS_LABEL = {
     en_espera: 'En espera', adjudicada: 'Adjudicada', cancelada: 'Cancelada',
     enviada: 'Enviada', respondida: 'Respondió', ganadora: 'Ganadora', no_seleccionada: 'No seleccionada',
-    enviado: 'Enviado', simulado: 'No enviado (sin configurar)', error: 'Error', omitido: 'Omitido',
+    enviado: 'Enviado', simulado: 'No enviado (sin configurar)', error: 'Error', omitido: 'Omitido', rebotado: 'No le llegó (rebotó)',
   };
   const badge = (st) => `<span class="status st-${esc(st)}">${esc(STATUS_LABEL[st] || st)}</span>`;
   const itemsSummary = (items) => items.map((i) => `${i.quantity}× ${i.type}${i.model ? ' ' + i.model : ''}`).join(', ');
@@ -111,7 +111,14 @@
         <a href="#/panel"><span class="mi">📊</span><strong>Panel</strong><small>Funnel, histórico y éxito por proveedor</small></a>
         <a href="#/status" style="grid-column:1/-1"><span class="mi">⏳</span><strong>Status</strong><small>Cotizaciones en espera: asignar proveedor y notificar</small></a>
       </div>
-      <div class="kpis" id="homeKpis"></div>`;
+      <div class="kpis" id="homeKpis"></div>
+      <button type="button" class="btn ghost small block" id="alertsBtn" style="margin-top:16px">🔔 Avisos al administrador</button>`;
+    $('#alertsBtn').addEventListener('click', alertsSheet);
+    api('/alerts').then((a) => {
+      if (!a.unseen) return;
+      $('.hello').insertAdjacentHTML('afterend', `<button type="button" class="alert-banner" id="alertBanner">⚠️ <b>${a.unseen} aviso${a.unseen > 1 ? 's' : ''}</b> del sistema sin revisar · ver</button>`);
+      $('#alertBanner').addEventListener('click', alertsSheet);
+    }).catch(() => {});
     try {
       const s = await api('/stats');
       $('#homeKpis').innerHTML = `
@@ -119,6 +126,37 @@
         <div class="kpi"><b>${s.funnel.awarded}</b><span>Adjudicadas</span></div>
         <div class="kpi"><b>${s.funnel.total}</b><span>Total enviadas</span></div>`;
     } catch (_) {}
+  }
+
+  async function alertsSheet() {
+    const a = await api('/alerts');
+    const ICON = { error: '🔴', warning: '🟠', info: '🟢' };
+    openSheet(`
+      <h3>🔔 Avisos al administrador</h3>
+      <p class="muted small" style="margin-top:-6px">Se envían por email a <b>${esc(a.admin || '(sin configurar)')}</b> cuando un correo no se pudo enviar o rebotó, cuando la app no puede leer la bandeja o cuando se cae y vuelve.</p>
+      ${a.alerts.length ? a.alerts.map((x) => `
+        <div class="list-item" style="${x.seen ? 'opacity:.6' : ''}">
+          <div class="top"><strong>${ICON[x.level] || '⚠️'} ${esc(x.title)}</strong></div>
+          <div class="meta">${fmtDate(x.created_at)} · email: ${esc(({ enviado: 'enviado ✓', repetido: 'no repetido (ya se avisó hace poco)', 'sin destinatario': 'falta ADMIN_EMAIL', omitido: 'no enviado' })[x.emailed] || x.emailed || '—')}</div>
+          ${x.details ? `<div class="reply-body small" style="-webkit-line-clamp:6">${esc(x.details)}</div>` : ''}
+        </div>`).join('') : '<div class="empty">Sin avisos. Todo funcionando ✅</div>'}
+      <div class="btn-row" style="margin-top:12px">
+        <button class="btn" id="testAlert">Enviar aviso de prueba</button>
+        <button class="btn primary" id="seenAlerts">${a.unseen ? 'Marcar como vistos' : 'Cerrar'}</button>
+      </div>`,
+    (sh) => {
+      $('#testAlert', sh).addEventListener('click', async (e) => {
+        e.target.disabled = true;
+        const r = await api('/alerts/test', { method: 'POST' }).catch((err) => ({ emailed: 'error: ' + err.message }));
+        toast(r.emailed === 'enviado' ? `✓ Aviso de prueba enviado a ${a.admin}` : `No se pudo enviar: ${r.emailed}`, r.emailed !== 'enviado');
+        e.target.disabled = false;
+      });
+      $('#seenAlerts', sh).addEventListener('click', async () => {
+        await api('/alerts/seen', { method: 'POST' }).catch(() => {});
+        closeSheet();
+        $('#alertBanner')?.remove();
+      });
+    });
   }
 
   // ================= NUEVA COTIZACIÓN =================

@@ -175,7 +175,7 @@ const TEMPLATES = {
 };
 
 // ---------- senders ----------
-async function sendEmail(to, { subject, html, text }) {
+async function sendEmail(to, { subject, html, text, isAlert = false }) {
   if (!to) return { status: 'omitido', error: 'Proveedor sin email' };
   const t = getTransporter();
   if (!t) {
@@ -186,7 +186,7 @@ async function sendEmail(to, { subject, html, text }) {
     await t.sendMail({
       from: process.env.MAIL_FROM || process.env.SMTP_USER,
       to,
-      bcc: process.env.MAIL_BCC || undefined,
+      bcc: (!isAlert && process.env.MAIL_BCC) || undefined,
       subject,
       html,
       text,

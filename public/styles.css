@@ -231,7 +231,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--primary); box-sh
 .st-en_espera, .st-enviada { background: var(--warn-soft); color: var(--warn); }
 .st-respondida { background: var(--primary-soft); color: var(--primary); }
 .st-adjudicada, .st-ganadora, .st-enviado { background: var(--ok-soft); color: var(--ok); }
-.st-cancelada, .st-no_seleccionada, .st-error { background: var(--bad-soft); color: var(--bad); }
+.st-cancelada, .st-no_seleccionada, .st-error, .st-rebotado { background: var(--bad-soft); color: var(--bad); }
 .st-simulado, .st-omitido { background: var(--bg); color: var(--muted); border: 1px solid var(--line); }
 
 .seg { display: flex; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 4px; gap: 4px; overflow-x: auto; margin-bottom: 12px; }
@@ -319,3 +319,6 @@ input, select, textarea { min-width: 0; max-width: 100%; }
 .inbox-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 8px 8px 12px; margin-bottom: 12px;
   background: var(--card); border: 1px solid var(--line); border-radius: 12px; font-size: 14px; }
 .inbox-bar.err { background: var(--bad-soft); color: var(--bad); border-color: var(--bad-soft); }
+
+.alert-banner { display: block; width: 100%; text-align: left; margin: 0 0 12px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--bad);
+  background: var(--bad-soft); color: var(--bad); font-size: 14px; cursor: pointer; }

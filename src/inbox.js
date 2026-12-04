@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { simpleParser } = require('mailparser');
 const { db, DATA_DIR, getSetting, setSetting } = require('./db');
+const alerts = require('./alerts');
 
 const ATTACH_DIR = path.join(DATA_DIR, 'adjuntos');
 const MAX_ATTACHMENT = 15 * 1024 * 1024;
@@ -75,6 +76,52 @@ function extractPrice(text) {
   return found[0].score > 0 ? found[0].text : null;
 }
 
+// ---------- bounces (email not delivered) ----------
+function isBounce(parsed, fromAddr) {
+  const ct = String(parsed.headers.get('content-type')?.value || '');
+  return /mailer-daemon|postmaster/i.test(fromAddr) || /multipart\/report/i.test(ct) ||
+    /(undeliverable|delivery status notification \(failure\)|no se pudo entregar|mail delivery failed|returned mail|failure notice|mensaje no entregado|delivery has failed)/i.test(parsed.subject || '');
+}
+
+async function handleBounce(parsed, raw) {
+  const all = Buffer.isBuffer(raw) ? raw.toString('utf8') : String(raw);
+  const failed = new Set();
+  const xf = parsed.headers.get('x-failed-recipients');
+  String(Array.isArray(xf) ? xf.join(',') : xf || '').split(/[,\s]+/).filter((x) => x.includes('@')).forEach((x) => failed.add(x.toLowerCase()));
+  for (const m of all.matchAll(/(?:Final|Original)-Recipient:\s*rfc822;\s*<?([^\s<>;]+@[^\s<>;]+)>?/gi)) failed.add(m[1].toLowerCase());
+  if (!failed.size) {
+    // fall back: any supplier email mentioned in the bounce
+    for (const s of db.prepare("SELECT lower(email) AS e FROM suppliers WHERE email <> ''").all()) if (all.toLowerCase().includes(s.e)) failed.add(s.e);
+  }
+  const admin = alerts.adminEmail().toLowerCase();
+  failed.delete(admin);
+  if (!failed.size) return { status: 'ignored', reason: 'rebote sin destinatario reconocible' };
+
+  const code = (all.match(CODE_RE) || [])[0];
+  const quote = code ? db.prepare('SELECT id, code FROM quotes WHERE upper(code) = ?').get(code.toUpperCase()) : null;
+  const diag = ((all.match(/Diagnostic-Code:\s*(?:smtp;\s*)?([^\r\n]+)/i) || [])[1] ||
+    (parsed.text || '').split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 3).join(' ')).slice(0, 400);
+
+  const hits = [];
+  for (const addr of failed) {
+    const m = db.prepare(
+      `SELECT m.id, m.quote_id, m.subject, s.company, q.code FROM messages m
+       LEFT JOIN suppliers s ON s.id = m.supplier_id LEFT JOIN quotes q ON q.id = m.quote_id
+       WHERE m.channel = 'email' AND lower(m.recipient) = ? ${quote ? 'AND m.quote_id = ?' : ''}
+       ORDER BY m.id DESC LIMIT 1`
+    ).get(...(quote ? [addr, quote.id] : [addr]));
+    if (m) db.prepare("UPDATE messages SET status = 'rebotado', error = ? WHERE id = ?").run(diag, m.id);
+    hits.push({ addr, m });
+  }
+  const key = 'rebote:' + (parsed.messageId || [...failed].join(','));
+  if (db.prepare('SELECT 1 FROM alerts WHERE key = ?').get(key)) return { status: 'duplicate' };
+  await alerts.alert(key, `Un email no le llegó a ${hits.map((h) => h.m?.company || h.addr).join(', ')}`,
+    hits.map((h) => `Para: ${h.addr}${h.m ? `\nCotización: ${h.m.code}\nAsunto: ${h.m.subject}` : ''}`).join('\n\n') +
+    `\n\nMotivo: ${diag || 'no indicado'}\n\nRevisa el email del proveedor en la app y reenvía la solicitud (Status → Recordatorio).`,
+    { throttleMinutes: 0 });
+  return { status: 'bounce', failed: [...failed], quoteId: quote?.id || null };
+}
+
 function isAutoReply(parsed) {
   const h = parsed.headers;
   const auto = String(h.get('auto-submitted') || 'no').toLowerCase();
@@ -114,6 +161,7 @@ async function processRaw(raw, { ownAddress = cfg().user } = {}) {
   const fromAddr = String(from.address || '').toLowerCase();
   if (!fromAddr) return { status: 'ignored', reason: 'sin remitente' };
   if (ownAddress && fromAddr === ownAddress.toLowerCase()) return { status: 'ignored', reason: 'enviado por nosotros' };
+  if (isBounce(parsed, fromAddr)) return handleBounce(parsed, raw);
   if (/mailer-daemon|postmaster|no-?reply/i.test(fromAddr)) return { status: 'ignored', reason: 'automático' };
   if (isAutoReply(parsed)) return { status: 'ignored', reason: 'respuesta automática' };
 
@@ -196,7 +244,7 @@ async function checkInbox() {
           for await (const msg of client.fetch(fresh.join(','), { envelope: true, uid: true }, { uid: true })) {
             summary.scanned++;
             const fromAddr = String(msg.envelope?.from?.[0]?.address || '').toLowerCase();
-            if (CODE_RE.test(msg.envelope?.subject || '') || supplierEmails.has(fromAddr)) wanted.push(msg.uid);
+            if (CODE_RE.test(msg.envelope?.subject || '') || supplierEmails.has(fromAddr) || /mailer-daemon|postmaster/.test(fromAddr)) wanted.push(msg.uid);
             lastUid = Math.max(lastUid, msg.uid);
           }
         }
@@ -205,6 +253,7 @@ async function checkInbox() {
           try {
             const r = await processRaw(m.source, { ownAddress: c.user });
             if (r.status === 'saved') summary.saved++;
+            else if (r.status === 'bounce') summary.bounces = (summary.bounces || 0) + 1;
             else summary.ignored++;
           } catch (e) {
             console.error('[bandeja] error procesando mensaje', uid, e.message);
@@ -222,6 +271,13 @@ async function checkInbox() {
         ? 'No se pudo entrar al correo: revisa la contraseña de aplicación'
         : e.message;
       try { client.close(); } catch (_) {}
+    }
+    // alert only after several consecutive failures (avoid noise from a transient network error)
+    const fails = summary.ok ? 0 : Number(getSetting('inbox_failures') || 0) + 1;
+    setSetting('inbox_failures', fails);
+    if (fails === 3) {
+      alerts.alert('bandeja', 'La app no puede leer las respuestas del correo',
+        `Falló ${fails} veces seguidas.\nError: ${summary.error}\n\nMientras tanto las respuestas de proveedores no se registran solas.`).catch(() => {});
     }
     setSetting('inbox_last_check', JSON.stringify(summary));
     if (summary.saved) console.log(`[bandeja] ${summary.saved} respuesta(s) nueva(s)`);
