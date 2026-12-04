@@ -780,13 +780,14 @@
     setHeader('Status', true);
     const list = await api('/quotes?status=en_espera');
     if (!list.length) {
-      view.innerHTML = `<div class="empty"><div class="e">🎉</div>No hay cotizaciones en espera.<br><br><a class="btn primary" href="#/nueva">+ Nueva cotización</a></div>`;
+      view.innerHTML = (await inboxBar()) + `<div class="empty"><div class="e">🎉</div>No hay cotizaciones en espera.<br><br><a class="btn primary" href="#/nueva">+ Nueva cotización</a></div>`;
       return;
     }
-    const full = await Promise.all(list.map((q) => api('/quotes/' + q.id)));
-    view.innerHTML = `<p class="muted small" style="margin-top:0">${full.length} en espera. Registra los precios que te respondan y elige al ganador: se le enviará la aprobación y al resto un agradecimiento.</p>` +
+    const [full, bar] = await Promise.all([Promise.all(list.map((q) => api('/quotes/' + q.id))), inboxBar()]);
+    view.innerHTML = bar + `<p class="muted small" style="margin-top:0">${full.length} en espera. ${config.inboxConfigured ? 'Las respuestas de los proveedores aparecen solas; ' : 'Registra los precios que te respondan; '}elige al ganador y se le enviará la aprobación y al resto un agradecimiento.</p>` +
       full.map((q) => `<div class="card" id="q${q.id}">${assignCard(q)}</div>`).join('');
-    full.forEach((q) => bindAssign($('#q' + q.id), q, renderStatus));
+    full.forEach((q) => { bindAssign($('#q' + q.id), q, renderStatus); bindReplies($('#q' + q.id), q, renderStatus); });
+    bindInboxBar(renderStatus);
   }
 
   function quoteSummary(q) {
@@ -818,9 +819,11 @@
             <span class="info"><strong>${esc(s.company)}</strong><span class="muted small">${esc(s.contact || '')}${s.price ? ' · 💲 ' + esc(s.price) : ''}</span></span>
             ${badge(s.status)}
           </label>
+          ${repliesHtml(q, (q.replies || []).filter((r) => r.supplier_id === s.supplier_id))}
           ${open ? `<div class="resp"><input type="text" class="price" placeholder="Precio / respuesta recibida" value="${esc(s.price || '')}"><button type="button" class="btn small saveResp">Guardar</button></div>` : s.response_notes ? `<p class="small muted">${esc(s.response_notes)}</p>` : ''}
           ${open ? `<div class="btn-row" style="margin-top:6px"><button type="button" class="btn ghost small resend">↻ Recordatorio</button>${s.whatsapp || s.phone ? '<button type="button" class="btn ghost small wa">💬 WhatsApp</button>' : ''}</div>` : ''}
         </div>`).join('')}
+      ${unmatchedHtml(q)}
       ${open ? `
         <label class="toggle checked" style="margin-top:10px"><input type="checkbox" class="notifyOthers" checked><span class="t"><strong>Avisar a los no seleccionados</strong><small>Email de agradecimiento: "en esta oportunidad trabajaremos con otro proveedor"</small></span></label>
         <div class="btn-row">
@@ -829,14 +832,97 @@
         </div>` : ''}`;
   }
 
+  // ---------- supplier replies read from the mailbox ----------
+  const fmtSize = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+  function attachmentsHtml(r) {
+    return r.attachments.length ? `<div class="chips" style="margin-top:6px">${r.attachments.map((a, i) =>
+      `<a class="chip" style="text-decoration:none" target="_blank" rel="noopener" href="api/replies/${r.id}/files/${i}">📎 ${esc(a.name)} <span class="muted">${fmtSize(a.size)}</span></a>`).join('')}</div>` : '';
+  }
+  function repliesHtml(q, list) {
+    if (!list.length) return '';
+    return list.map((r) => `
+      <div class="reply">
+        <div class="reply-head">📩 <b>Respondió</b> ${fmtDate(r.received_at)}${r.price_detected ? ` · <span class="status st-respondida">💲 ${esc(r.price_detected)}</span>` : ''}</div>
+        ${r.body ? `<div class="reply-body">${esc(r.body)}</div>` : '<div class="muted small">(sin texto)</div>'}
+        ${attachmentsHtml(r)}
+        ${r.body && r.body.length > 220 ? `<button type="button" class="btn ghost small seeReply" data-reply="${r.id}">Ver respuesta completa</button>` : ''}
+      </div>`).join('');
+  }
+  function unmatchedHtml(q) {
+    const list = (q.replies || []).filter((r) => !r.supplier_id);
+    if (!list.length) return '';
+    return `<div class="label" style="margin-top:12px">Respuestas de remitentes no reconocidos</div>` + list.map((r) => `
+      <div class="sup-row" data-unmatched="${r.id}">
+        <div class="reply-head">📩 <b>${esc(r.from_name || r.from_addr)}</b> <span class="muted small">${esc(r.from_addr)} · ${fmtDate(r.received_at)}</span></div>
+        ${r.body ? `<div class="reply-body">${esc(r.body)}</div>` : ''}
+        ${attachmentsHtml(r)}
+        <div class="resp"><select class="assignReply"><option value="">¿De qué proveedor es?</option>${q.suppliers.map((s) => `<option value="${s.supplier_id}">${esc(s.company)}</option>`).join('')}</select>
+          <button type="button" class="btn small doAssignReply">Asignar</button></div>
+      </div>`).join('');
+  }
+  function bindReplies(root, q, after) {
+    if (!root) return;
+    $$('.seeReply', root).forEach((b) => b.addEventListener('click', () => {
+      const r = q.replies.find((x) => x.id === Number(b.dataset.reply));
+      openSheet(`<h3>📩 ${esc(r.company || r.from_name || r.from_addr)}</h3>
+        <p class="muted small" style="margin-top:-8px">${esc(r.from_addr)} · ${fmtDate(r.received_at)}<br>${esc(r.subject)}</p>
+        ${r.price_detected ? `<p>Precio detectado: <b>${esc(r.price_detected)}</b></p>` : ''}
+        <div class="reply-body full">${esc(r.body)}</div>${attachmentsHtml(r)}
+        <div class="btn-row" style="margin-top:12px"><button class="btn primary" id="closeReply">Cerrar</button></div>`,
+      (sh) => $('#closeReply', sh).addEventListener('click', closeSheet));
+    }));
+    $$('[data-unmatched]', root).forEach((row) => $('.doAssignReply', row).addEventListener('click', async () => {
+      const sid = $('.assignReply', row).value;
+      if (!sid) return toast('Elige el proveedor', true);
+      try {
+        await api('/replies/' + row.dataset.unmatched, { method: 'PUT', body: { supplier_id: Number(sid) } });
+        toast('Respuesta asignada');
+        after();
+      } catch (e) { toast(e.message, true); }
+    }));
+  }
+
+  async function inboxBar() {
+    if (!config.inboxConfigured) {
+      return `<div class="notice info small">📥 La lectura automática de respuestas se activa cuando el email (SMTP) está configurado. Mientras tanto anota los precios a mano.</div>`;
+    }
+    let info = null;
+    try { info = await api('/inbox'); } catch (_) {}
+    const last = info?.last;
+    const when = last?.at ? timeAgo(last.at) : 'aún no';
+    return `<div class="inbox-bar ${last && !last.ok ? 'err' : ''}">
+      <span>📥 ${last && !last.ok ? esc(last.error) : `Respuestas revisadas ${when}`}</span>
+      <button type="button" class="btn small" id="checkInbox">Revisar ahora</button></div>`;
+  }
+  function timeAgo(iso) {
+    const m = Math.round((Date.now() - new Date(iso)) / 60000);
+    if (m < 1) return 'recién';
+    if (m < 60) return `hace ${m} min`;
+    const h = Math.round(m / 60);
+    return h < 24 ? `hace ${h} h` : fmtDate(iso);
+  }
+  function bindInboxBar(after) {
+    $('#checkInbox')?.addEventListener('click', async (e) => {
+      e.target.disabled = true;
+      e.target.innerHTML = '<span class="spinner" style="border-color:rgba(0,0,0,.2);border-top-color:var(--primary)"></span>';
+      try {
+        const r = await api('/inbox/check', { method: 'POST' });
+        if (!r.ok) toast(r.error, true);
+        else toast(r.saved ? `📩 ${r.saved} respuesta(s) nueva(s)` : 'Sin respuestas nuevas');
+        refreshBadge();
+        after();
+      } catch (err) { toast(err.message, true); e.target.disabled = false; e.target.textContent = 'Revisar ahora'; }
+    });
+  }
+
   function bindAssign(root, q, after) {
     if (!root || q.status !== 'en_espera') return;
     const awardBtn = $('.award', root);
     $$(`input[name=win${q.id}]`, root).forEach((r) => r.addEventListener('change', () => {
       awardBtn.disabled = false;
-      $$('.sup-row', root).forEach((row) => row.classList.toggle('win', Number(row.dataset.sid) === Number(r.value) && r.checked));
+      $$('.sup-row[data-sid]', root).forEach((row) => row.classList.toggle('win', Number(row.dataset.sid) === Number(r.value) && r.checked));
     }));
-    $$('.sup-row', root).forEach((row) => {
+    $$('.sup-row[data-sid]', root).forEach((row) => {
       const sid = Number(row.dataset.sid);
       $('.saveResp', row).addEventListener('click', async () => {
         const price = $('.price', row).value.trim();
@@ -916,6 +1002,7 @@
       </div>
       <button class="btn danger block" id="delQuote">Eliminar cotización del historial</button>`;
     bindAssign($('#detailCard'), q, () => renderDetail(id));
+    bindReplies($('#detailCard'), q, () => renderDetail(id));
     $$('[data-wa]').forEach((b) => b.addEventListener('click', async () => {
       const r = await api(`/quotes/${q.id}/whatsapp/${b.dataset.wa}?kind=${b.dataset.kind}`);
       if (r.url) window.open(r.url, '_blank');
@@ -963,6 +1050,10 @@
   }
 
   window.addEventListener('hashchange', route);
+  setInterval(() => {
+    refreshBadge();
+    if (location.hash.startsWith('#/status') && $('#sheet').hidden && !document.activeElement?.matches('input,select,textarea')) renderStatus().catch(() => {});
+  }, 120000);
   (async () => {
     try { config = await api('/config'); } catch (_) {}
     document.title = config.company || 'Cotizador';

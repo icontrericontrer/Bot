@@ -310,3 +310,12 @@ table.rank th { color: var(--muted); font-weight: 600; font-size: 12px; }
 input, select, textarea { min-width: 0; max-width: 100%; }
 .row > *, .item-grid > *, .input-wrap > * { min-width: 0; }
 @media (max-width: 480px) { .row.dt { grid-template-columns: 1fr; } }
+
+/* supplier replies */
+.reply { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--bg); border-left: 3px solid var(--primary); }
+.reply-head { font-size: 13px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.reply-body { font-size: 14px; white-space: pre-wrap; margin-top: 6px; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.reply-body.full { display: block; -webkit-line-clamp: unset; background: var(--bg); padding: 12px; border-radius: 10px; }
+.inbox-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 8px 8px 12px; margin-bottom: 12px;
+  background: var(--card); border: 1px solid var(--line); border-radius: 12px; font-size: 14px; }
+.inbox-bar.err { background: var(--bad-soft); color: var(--bad); border-color: var(--bad-soft); }

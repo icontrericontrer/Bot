@@ -67,6 +67,27 @@ CREATE TABLE IF NOT EXISTS messages (
   error TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+-- Supplier replies read from the mailbox (IMAP)
+CREATE TABLE IF NOT EXISTS replies (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  quote_id INTEGER REFERENCES quotes(id) ON DELETE CASCADE,
+  supplier_id INTEGER REFERENCES suppliers(id),
+  message_id TEXT UNIQUE,
+  from_addr TEXT,
+  from_name TEXT,
+  subject TEXT,
+  body TEXT,
+  price_detected TEXT,
+  attachments TEXT NOT NULL DEFAULT '[]',
+  received_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT
+);
 `);
 
 const DEFAULT_TYPES = [
@@ -92,4 +113,7 @@ function tx(fn) {
   }
 }
 
-module.exports = { db, tx };
+const getSetting = (k) => db.prepare('SELECT value FROM settings WHERE key = ?').get(k)?.value ?? null;
+const setSetting = (k, v) => db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, String(v));
+
+module.exports = { db, tx, DATA_DIR, getSetting, setSetting };

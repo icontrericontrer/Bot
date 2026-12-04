@@ -15,6 +15,7 @@ const express = require('express');
 const { db, tx } = require('./db');
 const msg = require('./messaging');
 const excel = require('./excel');
+const inbox = require('./inbox');
 
 const app = express();
 app.use(express.json({ limit: '1mb' }));
@@ -64,6 +65,10 @@ function getQuote(id) {
   q.messages = db
     .prepare('SELECT * FROM messages WHERE quote_id = ? ORDER BY id DESC')
     .all(id);
+  q.replies = db
+    .prepare('SELECT r.*, s.company FROM replies r LEFT JOIN suppliers s ON s.id = r.supplier_id WHERE r.quote_id = ? ORDER BY r.received_at DESC')
+    .all(id)
+    .map((r) => ({ ...r, attachments: JSON.parse(r.attachments || '[]') }));
   return q;
 }
 
@@ -108,6 +113,7 @@ app.get('/api/config', (req, res) => {
     company: process.env.COMPANY_NAME || 'Cotizador',
     emailConfigured: msg.emailConfigured(),
     whatsappConfigured: msg.whatsappConfigured(),
+    inboxConfigured: inbox.inboxConfigured(),
   });
 });
 
@@ -335,6 +341,9 @@ app.get('/api/quotes/:id/whatsapp/:sid', (req, res) => {
 });
 
 app.delete('/api/quotes/:id', (req, res) => {
+  for (const r of db.prepare('SELECT id FROM replies WHERE quote_id = ?').all(req.params.id)) {
+    fs.rmSync(path.join(inbox.ATTACH_DIR, String(r.id)), { recursive: true, force: true });
+  }
   db.prepare('DELETE FROM quotes WHERE id = ?').run(req.params.id);
   res.json({ ok: true });
 });
@@ -425,6 +434,40 @@ app.get('/api/excel/historial', asyncH(async (req, res) => {
   sendXlsx(res, await excel.historyWorkbook(ids.map(getQuote)), `historial-cotizaciones-${today()}.xlsx`);
 }));
 
+// ---------- supplier replies (mailbox) ----------
+app.get('/api/inbox', (req, res) => {
+  const unmatched = db.prepare('SELECT COUNT(*) AS n FROM replies WHERE supplier_id IS NULL').get().n;
+  res.json({ configured: inbox.inboxConfigured(), last: inbox.lastCheck(), unmatched });
+});
+app.post('/api/inbox/check', asyncH(async (req, res) => {
+  res.json(await inbox.checkInbox());
+}));
+app.put('/api/replies/:id', asyncH((req, res) => {
+  // assign an unmatched reply to a supplier of that quote
+  const r = db.prepare('SELECT * FROM replies WHERE id = ?').get(req.params.id);
+  if (!r) throw bad('Respuesta no encontrada', 404);
+  const sid = Number(req.body?.supplier_id);
+  if (!db.prepare('SELECT 1 FROM quote_suppliers WHERE quote_id = ? AND supplier_id = ?').get(r.quote_id, sid)) throw bad('Ese proveedor no está en la cotización');
+  db.prepare('UPDATE replies SET supplier_id = ? WHERE id = ?').run(sid, r.id);
+  db.prepare(
+    `UPDATE quote_suppliers SET responded_at = COALESCE(responded_at, ?),
+       price = CASE WHEN (price IS NULL OR price = '') AND ? IS NOT NULL THEN ? ELSE price END,
+       status = CASE WHEN status = 'enviada' THEN 'respondida' ELSE status END
+     WHERE quote_id = ? AND supplier_id = ?`
+  ).run(r.received_at, r.price_detected, r.price_detected, r.quote_id, sid);
+  res.json(getQuote(r.quote_id));
+}));
+app.get('/api/replies/:id/files/:i', (req, res) => {
+  const r = db.prepare('SELECT attachments FROM replies WHERE id = ?').get(req.params.id);
+  const a = r && JSON.parse(r.attachments || '[]')[Number(req.params.i)];
+  if (!a) return res.status(404).json({ error: 'Adjunto no encontrado' });
+  const file = path.join(inbox.ATTACH_DIR, String(Number(req.params.id)), path.basename(a.file));
+  if (!fs.existsSync(file)) return res.status(404).json({ error: 'Archivo no disponible' });
+  res.set('Content-Type', a.type || 'application/octet-stream');
+  res.set('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(a.name)}`);
+  res.sendFile(file);
+});
+
 // ---------- stats (panel / funnel) ----------
 app.get('/api/stats', (req, res) => {
   const one = (sql, ...p) => db.prepare(sql).get(...p).n;
@@ -476,6 +519,7 @@ if (require.main === module) {
     console.log(`Cotizador escuchando en http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
     if (!msg.emailConfigured()) console.log('⚠  SMTP no configurado: los correos se registrarán como "simulado".');
     if (!process.env.APP_PASSWORD) console.log('⚠  APP_PASSWORD vacío: la app no pide contraseña.');
+    inbox.startPolling();
   });
 }
 

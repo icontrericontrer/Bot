@@ -91,6 +91,20 @@ El script instala Node y Tailscale, te pide las claves, prueba el correo, deja l
 - **Hacer cotización → "Desde Excel"**: plantilla con **una fila por equipo**; las filas con el mismo *N° cotización* forman una solicitud, así puedes enviar varias cotizaciones de una vez. Listas desplegables para tipo de equipo y logística Sí/No. La vista previa muestra a qué proveedores irá cada una y no envía nada si hay errores. Con una sola cotización puedes elegir *Revisar en formulario*.
 - **Panel → Histórico → "⬇️ Excel"**: descarga todo el historial (estado, proveedores invitados, precios, adjudicado).
 
+## 📩 Lectura automática de respuestas
+
+La app revisa la bandeja de entrada de la casilla que envía (ignacio@legadocondor.cl) **cada 3 minutos** por IMAP, con la misma contraseña de aplicación del SMTP (no requiere configuración extra):
+
+- Reconoce la respuesta por el código **COT-XXXX** del asunto (o por venir de un email de proveedor registrado) y por el remitente; si responde un colega con el mismo dominio de la empresa proveedora, también la asocia.
+- Marca al proveedor como **Respondió** → el funnel se actualiza solo.
+- **Detecta el precio** escrito en el correo (ej. "$450.000 + IVA", "35 UF", "USD 3.500") y lo pone en Status; siempre puedes corregirlo.
+- Guarda el texto (sin el historial citado) y los **adjuntos** (PDF de la cotización) para abrirlos desde la app.
+- Ignora respuestas automáticas ("fuera de oficina"), rebotes y tus propias copias.
+- Respuestas de remitentes desconocidos quedan en la cotización para asignarlas a mano.
+
+En **Status** está el botón "Revisar ahora". Variables opcionales: `MAIL_POLL_MINUTES` (frecuencia), `IMAP_HOST`/`IMAP_USER`/`IMAP_PASS` (si la casilla que recibe es otra), `IMAP_DISABLED=true` para apagarlo.
+Limitación: el precio se lee del texto del correo; si solo viene dentro del PDF, ábrelo y anótalo.
+
 ## Ejecutar en local
 
 Requiere Node.js 22.13 o superior.
