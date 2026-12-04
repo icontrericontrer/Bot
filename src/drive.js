@@ -112,7 +112,13 @@ async function syncNow({ force = false } = {}) {
       });
       const text = await r.text();
       let data;
-      try { data = JSON.parse(text); } catch (_) { throw new Error(`Respuesta inesperada de Google (HTTP ${r.status}): ${text.slice(0, 200).replace(/\s+/g, ' ')}`); }
+      try { data = JSON.parse(text); } catch (_) {
+        if (r.status === 401 || r.status === 403 || /accounts\.google\.com|ServiceLogin/.test(text)) {
+          throw new Error(`Google pide iniciar sesión (HTTP ${r.status}): en el script, la implementación debe tener "Quién tiene acceso: Cualquier usuario" y la URL debe terminar en /exec (no /dev). Si cambiaste el acceso, crea una nueva versión de la implementación.`);
+        }
+        if (r.status === 404) throw new Error('Google no encuentra el script (HTTP 404): revisa que DRIVE_WEBHOOK_URL sea la URL completa de la aplicación web, terminada en /exec.');
+        throw new Error(`Respuesta inesperada de Google (HTTP ${r.status}): ${text.slice(0, 200).replace(/\s+/g, ' ')}`);
+      }
       if (!data.ok) throw new Error(data.error || 'error desconocido');
       setSetting('drive_hash', hash);
       setSetting('drive_last', JSON.stringify({ at: new Date().toISOString(), ok: true, url: data.url || '' }));
