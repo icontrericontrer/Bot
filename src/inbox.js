@@ -6,6 +6,17 @@ const { db, DATA_DIR, getSetting, setSetting } = require('./db');
 const alerts = require('./alerts');
 
 const ATTACH_DIR = path.join(DATA_DIR, 'adjuntos');
+
+// migrate: candidate inbox columns
+{
+  const cols = db.prepare('PRAGMA table_info(replies)').all().map((c) => c.name);
+  const add = (name, def) => { if (!cols.includes(name)) db.exec(`ALTER TABLE replies ADD COLUMN ${name} ${def}`); };
+  add('state', "TEXT NOT NULL DEFAULT 'asignada'"); // asignada | pendiente | descartada
+  add('score', 'INTEGER');
+  add('reason', 'TEXT');
+  add('suggested_quote_id', 'INTEGER');
+  add('suggested_supplier_id', 'INTEGER');
+}
 const MAX_ATTACHMENT = 15 * 1024 * 1024;
 const CODE_RE = /\bCOT-(\d{4,})\b/i;
 
@@ -155,6 +166,105 @@ function findSupplier(addr, quoteId) {
 /**
  * Process one raw RFC822 message. Returns { status: 'saved' | 'ignored' | 'duplicate', reason?, replyId? }
  */
+// ---------- possible replies without a quote code ----------
+const KEYWORDS = /\b(cotizaci[oó]n|cotizamos|cotizar|presupuesto|propuesta|precio|valor|tarifa|arriendo|disponibilidad|oferta|quote)\b/i;
+const PUBLIC_DOMAINS = /^(gmail|googlemail|hotmail|outlook|live|yahoo|icloud|me|msn|aol|proton(mail)?)\./i;
+const words = (s) => norm(s).split(' ').filter((w) => w.length > 3);
+function norm(s) {
+  return String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9@.]+/g, ' ').trim();
+}
+
+/**
+ * Score how likely an email without a COT code is a supplier reply, and suggest the quote/supplier.
+ * Returns { score, reasons[], quoteId, supplierId }
+ */
+function scoreCandidate({ fromAddr, subject, body, attachments }) {
+  const reasons = [];
+  let base = 0;
+  const domain = fromAddr.split('@')[1] || '';
+  const suppliers = db.prepare("SELECT id, company, lower(email) AS email FROM suppliers WHERE email <> ''").all();
+  let sup = suppliers.find((x) => x.email === fromAddr);
+  if (sup) { base += 5; reasons.push(`Remitente es ${sup.company}`); }
+  else if (domain && !PUBLIC_DOMAINS.test(domain)) {
+    const same = suppliers.filter((x) => x.email.endsWith('@' + domain));
+    if (same.length === 1) { sup = same[0]; base += 4; reasons.push(`Mismo dominio que ${sup.company}`); }
+  }
+  const hay = norm(`${subject}\n${body}`);
+  if (KEYWORDS.test(`${subject}\n${body}`)) { base += 2; reasons.push('Habla de cotización / precio'); }
+  if (extractPrice(body)) { base += 1; reasons.push('Incluye un monto'); }
+  if (attachments.some((a) => /cotiz|presup|propuesta|oferta|quote/i.test(a.name))) { base += 2; reasons.push('Adjunta una cotización'); }
+  else if (attachments.some((a) => /pdf/i.test(a.type || a.name))) base += 1;
+
+  // best matching quote: open ones first, plus ones closed in the last 30 days
+  const quotes = db.prepare(
+    "SELECT id, code, event_name, address, items, status FROM quotes WHERE status = 'en_espera' OR closed_at > datetime('now','-30 days') ORDER BY id DESC LIMIT 200"
+  ).all();
+  let best = null;
+  for (const q of quotes) {
+    let sc = 0;
+    const why = [];
+    const invited = sup && db.prepare('SELECT 1 FROM quote_suppliers WHERE quote_id = ? AND supplier_id = ?').get(q.id, sup.id);
+    if (invited) { sc += 3; why.push(`${sup.company} fue invitado a ${q.code}`); }
+    const ev = words(q.event_name);
+    if (ev.length && ev.filter((w) => hay.includes(w)).length >= Math.min(2, ev.length)) { sc += 3; why.push(`Menciona "${q.event_name}"`); }
+    for (const it of JSON.parse(q.items || '[]')) {
+      if (it.type && hay.includes(norm(it.type))) { sc += 2; why.push(`Menciona ${it.type}`); break; }
+    }
+    for (const it of JSON.parse(q.items || '[]')) {
+      if (it.model && norm(it.model).length > 2 && hay.includes(norm(it.model))) { sc += 2; why.push(`Menciona el modelo ${it.model}`); break; }
+    }
+    const ad = words(q.address);
+    if (ad.length && ad.filter((w) => hay.includes(w)).length >= 2) { sc += 1; why.push('Menciona la dirección'); }
+    if (q.status === 'en_espera') sc += 1;
+    if (!best || sc > best.sc) best = { q, sc, why };
+  }
+  const quoteScore = best && best.sc > 1 ? best.sc : 0;
+  return {
+    score: base + quoteScore,
+    reasons: [...reasons, ...(quoteScore ? best.why : [])],
+    quoteId: quoteScore ? best.q.id : null,
+    supplierId: sup ? sup.id : null,
+    fromSupplier: !!sup,
+  };
+}
+const CANDIDATE_MIN = 5;
+
+function saveAttachments(replyId, parsed) {
+  const saved = [];
+  const files = (parsed.attachments || []).filter(
+    (a) => a.content && a.size <= MAX_ATTACHMENT && !(a.contentDisposition === 'inline' && /^image\//.test(a.contentType)) && !a.related
+  );
+  if (!files.length) return saved;
+  const dir = path.join(ATTACH_DIR, String(replyId));
+  fs.mkdirSync(dir, { recursive: true });
+  files.forEach((a, i) => {
+    const name = safeName(a.filename || `adjunto-${i + 1}`);
+    const file = `${i}-${name}`;
+    fs.writeFileSync(path.join(dir, file), a.content);
+    saved.push({ name, file, size: a.size, type: a.contentType });
+  });
+  db.prepare('UPDATE replies SET attachments = ? WHERE id = ?').run(JSON.stringify(saved), replyId);
+  return saved;
+}
+
+/** Mark a supplier as having answered a quote (funnel update). */
+function markResponded(quoteId, supplierId, receivedAt, price, body) {
+  const snippet = String(body || '').replace(/\s+/g, ' ').slice(0, 300);
+  db.prepare(
+    `UPDATE quote_suppliers SET
+       responded_at = COALESCE(responded_at, ?),
+       price = CASE WHEN (price IS NULL OR price = '') AND ? IS NOT NULL THEN ? ELSE price END,
+       response_notes = CASE WHEN response_notes IS NULL OR response_notes = '' THEN ? ELSE response_notes END,
+       status = CASE WHEN status = 'enviada' THEN 'respondida' ELSE status END
+     WHERE quote_id = ? AND supplier_id = ?`
+  ).run(receivedAt, price, price, snippet, quoteId, supplierId);
+}
+
+const htmlToText = (h) => String(h || '').replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/p>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ');
+
+/**
+ * Process one raw RFC822 message. Returns { status: 'saved' | 'candidate' | 'bounce' | 'ignored' | 'duplicate', ... }
+ */
 async function processRaw(raw, { ownAddress = cfg().user } = {}) {
   const parsed = await simpleParser(raw);
   const from = parsed.from?.value?.[0] || {};
@@ -165,55 +275,60 @@ async function processRaw(raw, { ownAddress = cfg().user } = {}) {
   if (/mailer-daemon|postmaster|no-?reply/i.test(fromAddr)) return { status: 'ignored', reason: 'automático' };
   if (isAutoReply(parsed)) return { status: 'ignored', reason: 'respuesta automática' };
 
-  const text = parsed.text || (parsed.html ? parsed.html.replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/p>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ') : '');
-  const code = (String(parsed.subject || '').match(CODE_RE) || text.match(CODE_RE) || [])[0];
-  if (!code) return { status: 'ignored', reason: 'sin código de cotización' };
-  const quote = db.prepare('SELECT id, status FROM quotes WHERE upper(code) = ?').get(code.toUpperCase());
-  if (!quote) return { status: 'ignored', reason: `cotización ${code} no existe` };
-
   const messageId = parsed.messageId || `${fromAddr}|${parsed.date?.toISOString()}|${parsed.subject}`;
   if (db.prepare('SELECT 1 FROM replies WHERE message_id = ?').get(messageId)) return { status: 'duplicate' };
 
-  const supplierId = findSupplier(fromAddr, quote.id);
+  const text = parsed.text || htmlToText(parsed.html);
   const body = stripQuoted(text).slice(0, 20000);
-  const price = extractPrice(body) || extractPrice(String(parsed.subject || ''));
+  const subject = String(parsed.subject || '');
+  const price = extractPrice(body) || extractPrice(subject);
   const receivedAt = (parsed.date || new Date()).toISOString();
-
-  const r = db
-    .prepare('INSERT INTO replies (quote_id, supplier_id, message_id, from_addr, from_name, subject, body, price_detected, received_at) VALUES (?,?,?,?,?,?,?,?,?)')
-    .run(quote.id, supplierId, messageId, fromAddr, from.name || '', parsed.subject || '', body, price, receivedAt);
-  const replyId = Number(r.lastInsertRowid);
-
-  // attachments (PDF quotes, etc.) – skip inline images such as signature logos
-  const saved = [];
-  const files = (parsed.attachments || []).filter(
-    (a) => a.content && a.size <= MAX_ATTACHMENT && !(a.contentDisposition === 'inline' && /^image\//.test(a.contentType)) && !a.related
+  const code = (subject.match(CODE_RE) || text.match(CODE_RE) || [])[0];
+  const quote = code ? db.prepare('SELECT id, status FROM quotes WHERE upper(code) = ?').get(code.toUpperCase()) : null;
+  const insert = db.prepare(
+    `INSERT INTO replies (quote_id, supplier_id, message_id, from_addr, from_name, subject, body, price_detected, received_at,
+       state, score, reason, suggested_quote_id, suggested_supplier_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
   );
-  if (files.length) {
-    const dir = path.join(ATTACH_DIR, String(replyId));
-    fs.mkdirSync(dir, { recursive: true });
-    files.forEach((a, i) => {
-      const name = safeName(a.filename || `adjunto-${i + 1}`);
-      const file = `${i}-${name}`;
-      fs.writeFileSync(path.join(dir, file), a.content);
-      saved.push({ name, file, size: a.size, type: a.contentType });
-    });
-    db.prepare('UPDATE replies SET attachments = ? WHERE id = ?').run(JSON.stringify(saved), replyId);
+
+  if (quote) {
+    // clear case: the reply carries the quote code
+    const supplierId = findSupplier(fromAddr, quote.id);
+    const r = insert.run(quote.id, supplierId, messageId, fromAddr, from.name || '', subject, body, price, receivedAt, 'asignada', null, `Código ${code.toUpperCase()}`, null, null);
+    const replyId = Number(r.lastInsertRowid);
+    saveAttachments(replyId, parsed);
+    if (supplierId) markResponded(quote.id, supplierId, receivedAt, price, body);
+    return { status: 'saved', replyId, quoteId: quote.id, supplierId, price };
   }
 
-  // funnel update
-  if (supplierId) {
-    const snippet = body.replace(/\s+/g, ' ').slice(0, 300);
-    db.prepare(
-      `UPDATE quote_suppliers SET
-         responded_at = COALESCE(responded_at, ?),
-         price = CASE WHEN (price IS NULL OR price = '') AND ? IS NOT NULL THEN ? ELSE price END,
-         response_notes = CASE WHEN response_notes IS NULL OR response_notes = '' THEN ? ELSE response_notes END,
-         status = CASE WHEN status = 'enviada' THEN 'respondida' ELSE status END
-       WHERE quote_id = ? AND supplier_id = ?`
-    ).run(receivedAt, price, price, snippet, quote.id, supplierId);
+  // no (valid) code: is it probably a reply to one of our quotes?
+  if (parsed.headers.get('list-id') || parsed.headers.get('list-unsubscribe')) {
+    // newsletters / mailing lists – only consider if they come from a registered supplier
+    if (!db.prepare('SELECT 1 FROM suppliers WHERE lower(email) = ?').get(fromAddr)) return { status: 'ignored', reason: 'boletín / lista' };
   }
-  return { status: 'saved', replyId, quoteId: quote.id, supplierId, price };
+  const atts = (parsed.attachments || []).filter((a) => !a.related).map((a) => ({ name: a.filename || '', type: a.contentType }));
+  const c = scoreCandidate({ fromAddr, subject, body, attachments: atts });
+  if (code) c.reasons.unshift(`Menciona ${code.toUpperCase()}, que no existe`);
+  if (c.score < CANDIDATE_MIN || (!c.fromSupplier && !KEYWORDS.test(`${subject}\n${body}`))) {
+    return { status: 'ignored', reason: 'no parece respuesta a una cotización', score: c.score };
+  }
+  const r = insert.run(null, null, messageId, fromAddr, from.name || '', subject, body, price, receivedAt,
+    'pendiente', c.score, c.reasons.join(' · '), c.quoteId, c.supplierId);
+  const replyId = Number(r.lastInsertRowid);
+  saveAttachments(replyId, parsed);
+  return { status: 'candidate', replyId, score: c.score, suggestedQuoteId: c.quoteId, suggestedSupplierId: c.supplierId, price };
+}
+
+/** Assign a reply (candidate or unmatched) to a quote and supplier. */
+function assignReply(replyId, quoteId, supplierId) {
+  const r = db.prepare('SELECT * FROM replies WHERE id = ?').get(replyId);
+  if (!r) throw Object.assign(new Error('Correo no encontrado'), { status: 404 });
+  const q = db.prepare('SELECT id FROM quotes WHERE id = ?').get(quoteId);
+  if (!q) throw Object.assign(new Error('Cotización no encontrada'), { status: 404 });
+  if (supplierId && !db.prepare('SELECT 1 FROM quote_suppliers WHERE quote_id = ? AND supplier_id = ?').get(quoteId, supplierId)) {
+    throw Object.assign(new Error('Ese proveedor no está en la cotización'), { status: 400 });
+  }
+  db.prepare("UPDATE replies SET quote_id = ?, supplier_id = ?, state = 'asignada' WHERE id = ?").run(quoteId, supplierId || null, replyId);
+  if (supplierId) markResponded(quoteId, supplierId, r.received_at, r.price_detected, r.body);
 }
 
 // ---------- IMAP polling ----------
@@ -240,11 +355,15 @@ async function checkInbox() {
         const fresh = uids.filter((u) => u > lastUid);
         const wanted = [];
         const supplierEmails = new Set(db.prepare("SELECT lower(email) AS e FROM suppliers WHERE email <> ''").all().map((r) => r.e));
+        const supplierDomains = new Set([...supplierEmails].map((e) => e.split('@')[1]).filter((d) => d && !PUBLIC_DOMAINS.test(d)));
         if (fresh.length) {
-          for await (const msg of client.fetch(fresh.join(','), { envelope: true, uid: true }, { uid: true })) {
+          for await (const msg of client.fetch(fresh.join(','), { envelope: true, uid: true, size: true, headers: ['list-id', 'list-unsubscribe', 'precedence'] }, { uid: true })) {
             summary.scanned++;
             const fromAddr = String(msg.envelope?.from?.[0]?.address || '').toLowerCase();
-            if (CODE_RE.test(msg.envelope?.subject || '') || supplierEmails.has(fromAddr) || /mailer-daemon|postmaster/.test(fromAddr)) wanted.push(msg.uid);
+            const known = CODE_RE.test(msg.envelope?.subject || '') || supplierEmails.has(fromAddr) ||
+              supplierDomains.has(fromAddr.split('@')[1]) || /mailer-daemon|postmaster/.test(fromAddr);
+            const bulk = /list-id|list-unsubscribe|precedence:\s*(bulk|list|junk)/i.test(msg.headers ? msg.headers.toString() : '');
+            if (known || (fromAddr !== c.user.toLowerCase() && !bulk && (msg.size || 0) < 20 * 1024 * 1024)) wanted.push(msg.uid);
             lastUid = Math.max(lastUid, msg.uid);
           }
         }
@@ -253,6 +372,7 @@ async function checkInbox() {
           try {
             const r = await processRaw(m.source, { ownAddress: c.user });
             if (r.status === 'saved') summary.saved++;
+            else if (r.status === 'candidate') summary.candidates = (summary.candidates || 0) + 1;
             else if (r.status === 'bounce') summary.bounces = (summary.bounces || 0) + 1;
             else summary.ignored++;
           } catch (e) {
@@ -299,4 +419,4 @@ function startPolling() {
   console.log(`📥 Revisando respuestas de proveedores cada ${cfg().minutes} min en ${cfg().user}`);
 }
 
-module.exports = { processRaw, checkInbox, startPolling, lastCheck, inboxConfigured, extractPrice, stripQuoted, ATTACH_DIR };
+module.exports = { assignReply, markResponded, scoreCandidate, processRaw, checkInbox, startPolling, lastCheck, inboxConfigured, extractPrice, stripQuoted, ATTACH_DIR };

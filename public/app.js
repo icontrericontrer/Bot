@@ -744,6 +744,7 @@
       <small>${esc(itemsSummary(q.items))}</small><small>${q.awarded_company ? '🏆 ' + esc(q.awarded_company) : fmtDate(q.needed_date)}</small></a>`;
 
     view.innerHTML = `
+      <div class="card" id="candCard"></div>
       <div class="card">
         <h3>Funnel de cotizaciones</h3>
         ${f.total ? `
@@ -811,6 +812,73 @@
     }));
     $('#histSearch').addEventListener('input', (e) => { q = e.target.value; drawHist(); });
     drawHist();
+    drawCandidates('pendiente');
+  }
+
+  // ---------- "Posibles respuestas" (emails without quote code) ----------
+  async function drawCandidates(state) {
+    const box = $('#candCard');
+    if (!box) return;
+    let data;
+    try { data = await api('/inbox/candidates?state=' + state); } catch (_) { box.remove(); return; }
+    const other = state === 'pendiente' ? null : await api('/inbox/candidates?state=pendiente').catch(() => null);
+    const pendingCount = state === 'pendiente' ? data.rows.length : other?.rows.length || 0;
+    if (!config.inboxConfigured && !data.rows.length && state === 'pendiente') { box.remove(); return; }
+    const quoteOpts = (sel) => `<option value="">Elegir cotización…</option>` + data.quotes.map((q) =>
+      `<option value="${q.id}" ${q.id === sel ? 'selected' : ''}>${esc(q.code)}${q.event_name ? ' · ' + esc(q.event_name) : ''}${q.status !== 'en_espera' ? ' (' + esc(STATUS_LABEL[q.status] || q.status) + ')' : ''}</option>`).join('');
+    const supOpts = (qid, sel) => {
+      const q = data.quotes.find((x) => x.id === Number(qid));
+      if (!q) return '<option value="">Proveedor…</option>';
+      return `<option value="">Proveedor (opcional)…</option>` + q.suppliers.map((s) => `<option value="${s.id}" ${s.id === sel ? 'selected' : ''}>${esc(s.company)}</option>`).join('');
+    };
+    box.innerHTML = `
+      <h3>📥 Posibles respuestas</h3>
+      <p class="muted small" style="margin:-6px 0 10px">Correos nuevos sin número de cotización que parecen respuesta de un proveedor. Asígnalos a su cotización o descártalos.</p>
+      <div class="seg"><button data-st="pendiente" class="${state === 'pendiente' ? 'on' : ''}">Por revisar (${pendingCount})</button><button data-st="descartada" class="${state === 'descartada' ? 'on' : ''}">Descartados</button></div>
+      ${data.rows.length ? data.rows.map((r) => `
+        <div class="sup-row cand" data-cand="${r.id}">
+          <div class="top" style="display:flex;justify-content:space-between;gap:8px"><strong>${esc(r.from_name || r.from_addr)}</strong><span class="muted small">${fmtDate(r.received_at)}</span></div>
+          <div class="muted small">${esc(r.from_addr)}</div>
+          <div style="margin-top:4px"><b>${esc(r.subject || '(sin asunto)')}</b>${r.price_detected ? ` <span class="status st-respondida">💲 ${esc(r.price_detected)}</span>` : ''}</div>
+          ${r.body ? `<div class="reply-body">${esc(r.body)}</div>` : ''}
+          ${attachmentsHtml(r)}
+          ${r.reason ? `<div class="chips" style="margin-top:6px">${r.reason.split(' · ').map((x) => `<span class="chip" style="background:var(--bg);color:var(--muted)">${esc(x)}</span>`).join('')}</div>` : ''}
+          ${state === 'pendiente' ? `
+            <div class="row" style="margin-top:10px">
+              <select class="candQuote">${quoteOpts(r.suggested_quote_id)}</select>
+              <select class="candSup">${supOpts(r.suggested_quote_id, r.suggested_supplier_id)}</select>
+            </div>
+            <div class="btn-row" style="margin-top:8px">
+              <button type="button" class="btn small candDiscard">🗂️ Descartar</button>
+              <button type="button" class="btn small primary candAssign">✓ Asignar</button>
+            </div>` : `
+            <div class="btn-row" style="margin-top:8px">
+              <button type="button" class="btn small danger candDelete">Eliminar</button>
+              <button type="button" class="btn small candRestore">↩️ Restaurar</button>
+            </div>`}
+        </div>`).join('') : `<div class="empty" style="padding:16px">${state === 'pendiente' ? 'Nada por revisar ✅' : 'No hay correos descartados'}</div>`}`;
+
+    $$('.seg button', box).forEach((b) => b.addEventListener('click', () => drawCandidates(b.dataset.st)));
+    const act = async (fn, okMsg) => {
+      try { await fn(); if (okMsg) toast(okMsg); refreshBadge(); drawCandidates(state); } catch (e) { toast(e.message, true); }
+    };
+    $$('[data-cand]', box).forEach((row) => {
+      const id = row.dataset.cand;
+      $('.candQuote', row)?.addEventListener('change', (e) => { $('.candSup', row).innerHTML = supOpts(e.target.value, null); });
+      $('.candAssign', row)?.addEventListener('click', () => {
+        const quote_id = Number($('.candQuote', row).value);
+        if (!quote_id) return toast('Elige a qué cotización corresponde', true);
+        const supplier_id = Number($('.candSup', row).value) || null;
+        if (!supplier_id && !confirm('No elegiste proveedor: el correo quedará en la cotización pero el funnel no marcará a nadie como "respondió". ¿Continuar?')) return;
+        act(() => api(`/replies/${id}/assign`, { method: 'POST', body: { quote_id, supplier_id } }), 'Asignado a la cotización ✓');
+      });
+      $('.candDiscard', row)?.addEventListener('click', () => act(() => api(`/replies/${id}/discard`, { method: 'POST' }), 'Movido a Descartados'));
+      $('.candRestore', row)?.addEventListener('click', () => act(() => api(`/replies/${id}/restore`, { method: 'POST' }), 'Restaurado a "Por revisar"'));
+      $('.candDelete', row)?.addEventListener('click', () => {
+        if (!confirm('¿Eliminar definitivamente este correo de la app? (No se borra de tu Gmail)')) return;
+        act(() => api(`/replies/${id}`, { method: 'DELETE' }), 'Eliminado');
+      });
+    });
   }
 
   // ================= STATUS (asignar) =================
@@ -930,7 +998,8 @@
     const when = last?.at ? timeAgo(last.at) : 'aún no';
     return `<div class="inbox-bar ${last && !last.ok ? 'err' : ''}">
       <span>📥 ${last && !last.ok ? esc(last.error) : `Respuestas revisadas ${when}`}</span>
-      <button type="button" class="btn small" id="checkInbox">Revisar ahora</button></div>`;
+      <button type="button" class="btn small" id="checkInbox">Revisar ahora</button></div>
+      ${info?.pending ? `<a class="alert-banner" style="text-decoration:none;border-color:var(--warn);background:var(--warn-soft);color:var(--warn)" href="#/panel">📥 <b>${info.pending} correo${info.pending > 1 ? 's' : ''}</b> que podría${info.pending > 1 ? 'n' : ''} ser respuesta de un proveedor · revisar en el Panel</a>` : ''}`;
   }
   function timeAgo(iso) {
     const m = Math.round((Date.now() - new Date(iso)) / 60000);
@@ -946,7 +1015,7 @@
       try {
         const r = await api('/inbox/check', { method: 'POST' });
         if (!r.ok) toast(r.error, true);
-        else toast(r.saved ? `📩 ${r.saved} respuesta(s) nueva(s)` : 'Sin respuestas nuevas');
+        else toast(r.saved || r.candidates ? `📩 ${r.saved || 0} respuesta(s) nueva(s)${r.candidates ? ` · ${r.candidates} por revisar en el Panel` : ''}` : 'Sin respuestas nuevas');
         refreshBadge();
         after();
       } catch (err) { toast(err.message, true); e.target.disabled = false; e.target.textContent = 'Revisar ahora'; }
@@ -1066,6 +1135,10 @@
       const b = $('#waitBadge');
       b.textContent = s.funnel.waiting;
       b.hidden = !s.funnel.waiting;
+      const i = await api('/inbox');
+      const pb = $('#panelBadge');
+      pb.textContent = i.pending;
+      pb.hidden = !i.pending;
     } catch (_) {}
   }
 

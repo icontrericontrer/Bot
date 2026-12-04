@@ -84,6 +84,14 @@ function signatureText() {
 }
 
 // ---------- templates ----------
+function replyBox(code) {
+  return `<div style="margin:16px 0;padding:12px 14px;border-radius:10px;background:#fff4e0;border:1px solid #f5c26b;color:#7a4a00">
+<strong>📩 Para responder:</strong> por favor use el botón <strong>«Responder»</strong> de este mismo correo, <strong>sin cambiar el asunto</strong>,
+e indique el número de cotización <strong>${esc(code)}</strong> en su respuesta. Así su propuesta queda registrada automáticamente.</div>`;
+}
+const replyText = (code) =>
+  `IMPORTANTE: para responder use el botón "Responder" de este mismo correo, sin cambiar el asunto, e indique el número de cotización ${code} en su respuesta.`;
+
 function requestTemplate(quote, supplier) {
   const items = itemsFor(quote, supplier);
   const subject = `Solicitud de cotización ${quote.code}${quote.event_name ? ' – ' + quote.event_name : ''}`;
@@ -96,21 +104,27 @@ ${items.map((i) => `<tr><td style="padding:8px;border:1px solid #d9e2ec">${esc(i
     .join('')}</table>`;
   const html = layout(subject, `
 <p>Hola ${esc(supplier.contact || supplier.company)},</p>
-<p>Le solicitamos por favor una cotización para el siguiente requerimiento:</p>
+<p>Le solicitamos por favor una cotización para el siguiente requerimiento (<strong>N° ${esc(quote.code)}</strong>):</p>
+${replyBox(quote.code)}
 ${itemsHtml}
 ${rowsHtml}
-<p style="margin-top:16px">Agradeceríamos que en su respuesta indique valor total, disponibilidad y condiciones. Por favor mantenga el código <strong>${esc(quote.code)}</strong> en el asunto.</p>
+<p style="margin-top:16px">Agradeceríamos que en su respuesta indique <strong>valor total, disponibilidad y condiciones</strong>.</p>
+<p style="color:#7a4a00"><strong>Recuerde:</strong> responda directamente a este correo indicando la cotización <strong>${esc(quote.code)}</strong>.</p>
 ${signature()}`);
 
   const text = [
     `Hola ${supplier.contact || supplier.company},`,
     '',
-    `Le solicitamos una cotización (${quote.code}):`,
+    `Le solicitamos una cotización (N° ${quote.code}):`,
+    '',
+    replyText(quote.code),
+    '',
     ...items.map((i) => `• ${i.quantity} x ${i.type}${i.model ? ' – modelo ' + i.model : ''}`),
     '',
     ...detailRows(quote).map(([k, v]) => `${k}: ${v}`),
     '',
     'Por favor indique valor total, disponibilidad y condiciones.',
+    `Recuerde: responda directamente a este correo indicando la cotización ${quote.code}.`,
     '',
     signatureText(),
   ].join('\n');
@@ -128,7 +142,7 @@ ${qs?.price ? `<p>Valor acordado: <strong>${esc(qs.price)}</strong></p>` : ''}
 <table style="width:100%;border-collapse:collapse">${detailRows(quote)
     .map(([k, v]) => `<tr><td style="padding:6px 8px 6px 0;color:#52606d;vertical-align:top;white-space:nowrap">${esc(k)}</td><td style="padding:6px 0"><strong>${esc(v)}</strong></td></tr>`)
     .join('')}</table>
-<p style="margin-top:16px">Por favor confírmenos la recepción de este correo y los próximos pasos (orden de compra, factura, coordinación de logística).</p>
+<p style="margin-top:16px">Por favor confírmenos la recepción <strong>respondiendo a este mismo correo</strong> (cotización ${esc(quote.code)}) y los próximos pasos (orden de compra, factura, coordinación de logística).</p>
 ${signature()}`);
   const text = [
     `Hola ${supplier.contact || supplier.company},`,
@@ -139,7 +153,7 @@ ${signature()}`);
     '',
     ...detailRows(quote).map(([k, v]) => `${k}: ${v}`),
     '',
-    'Por favor confírmenos la recepción y los próximos pasos.',
+    `Por favor confírmenos la recepción respondiendo a este mismo correo (cotización ${quote.code}) y los próximos pasos.`,
     '',
     signatureText(),
   ].filter((l) => l !== null).join('\n');

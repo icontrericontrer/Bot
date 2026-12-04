@@ -105,6 +105,12 @@ La app revisa la bandeja de entrada de la casilla que envía (ignacio@legadocond
 En **Status** está el botón "Revisar ahora". Variables opcionales: `MAIL_POLL_MINUTES` (frecuencia), `IMAP_HOST`/`IMAP_USER`/`IMAP_PASS` (si la casilla que recibe es otra), `IMAP_DISABLED=true` para apagarlo.
 Limitación: el precio se lee del texto del correo; si solo viene dentro del PDF, ábrelo y anótalo.
 
+### Posibles respuestas (sin número de cotización)
+Si un proveedor escribe un correo nuevo o cambia el asunto, la app igual lo revisa: analiza **todos los correos nuevos** (excepto boletines, listas de correo y los tuyos) y, si parece una respuesta (viene de un proveedor o de su dominio, habla de cotización/precio, menciona el evento, el equipo o el modelo, trae un PDF de cotización), lo deja en **Panel → 📥 Posibles respuestas** con la cotización y el proveedor sugeridos y los motivos.
+- **Asignar**: lo vincula a la cotización y proveedor elegidos y actualiza el funnel.
+- **Descartar**: lo mueve a *Descartados*, desde donde se puede **Restaurar** o **Eliminar** (eliminar solo lo quita de la app, no de Gmail).
+Los correos que no parecen respuestas no se guardan.
+
 ## 🔔 Avisos al administrador
 
 La app envía un email a `ADMIN_EMAIL` (ignacio@legadocondor.cl) cuando:

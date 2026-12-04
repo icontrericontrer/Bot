@@ -74,7 +74,7 @@ function getQuote(id) {
     .prepare('SELECT * FROM messages WHERE quote_id = ? ORDER BY id DESC')
     .all(id);
   q.replies = db
-    .prepare('SELECT r.*, s.company FROM replies r LEFT JOIN suppliers s ON s.id = r.supplier_id WHERE r.quote_id = ? ORDER BY r.received_at DESC')
+    .prepare("SELECT r.*, s.company FROM replies r LEFT JOIN suppliers s ON s.id = r.supplier_id WHERE r.quote_id = ? AND r.state = 'asignada' ORDER BY r.received_at DESC")
     .all(id)
     .map((r) => ({ ...r, attachments: JSON.parse(r.attachments || '[]') }));
   return q;
@@ -82,7 +82,9 @@ function getQuote(id) {
 
 function asyncH(fn) {
   return (req, res) =>
-    Promise.resolve(fn(req, res)).catch((e) => {
+    Promise.resolve()
+      .then(() => fn(req, res))
+      .catch((e) => {
       if (!e.status) console.error(e);
       res.status(e.status || 500).json({ error: e.message });
     });
@@ -456,27 +458,57 @@ app.get('/api/excel/historial', asyncH(async (req, res) => {
 
 // ---------- supplier replies (mailbox) ----------
 app.get('/api/inbox', (req, res) => {
-  const unmatched = db.prepare('SELECT COUNT(*) AS n FROM replies WHERE supplier_id IS NULL').get().n;
-  res.json({ configured: inbox.inboxConfigured(), last: inbox.lastCheck(), unmatched });
+  const unmatched = db.prepare("SELECT COUNT(*) AS n FROM replies WHERE supplier_id IS NULL AND state = 'asignada'").get().n;
+  const pending = db.prepare("SELECT COUNT(*) AS n FROM replies WHERE state = 'pendiente'").get().n;
+  res.json({ configured: inbox.inboxConfigured(), last: inbox.lastCheck(), unmatched, pending });
 });
 app.post('/api/inbox/check', asyncH(async (req, res) => {
   res.json(await inbox.checkInbox());
 }));
 app.put('/api/replies/:id', asyncH((req, res) => {
-  // assign an unmatched reply to a supplier of that quote
+  // assign an unmatched reply (already linked to a quote) to one of its suppliers
   const r = db.prepare('SELECT * FROM replies WHERE id = ?').get(req.params.id);
   if (!r) throw bad('Respuesta no encontrada', 404);
-  const sid = Number(req.body?.supplier_id);
-  if (!db.prepare('SELECT 1 FROM quote_suppliers WHERE quote_id = ? AND supplier_id = ?').get(r.quote_id, sid)) throw bad('Ese proveedor no está en la cotización');
-  db.prepare('UPDATE replies SET supplier_id = ? WHERE id = ?').run(sid, r.id);
-  db.prepare(
-    `UPDATE quote_suppliers SET responded_at = COALESCE(responded_at, ?),
-       price = CASE WHEN (price IS NULL OR price = '') AND ? IS NOT NULL THEN ? ELSE price END,
-       status = CASE WHEN status = 'enviada' THEN 'respondida' ELSE status END
-     WHERE quote_id = ? AND supplier_id = ?`
-  ).run(r.received_at, r.price_detected, r.price_detected, r.quote_id, sid);
+  inbox.assignReply(r.id, r.quote_id, Number(req.body?.supplier_id));
   res.json(getQuote(r.quote_id));
 }));
+
+// "Posibles respuestas": emails without the quote code that look like supplier replies
+app.get('/api/inbox/candidates', (req, res) => {
+  const state = req.query.state === 'descartada' ? 'descartada' : 'pendiente';
+  const rows = db.prepare(
+    `SELECT r.*, q.code AS suggested_code, q.event_name AS suggested_event, s.company AS suggested_company
+     FROM replies r LEFT JOIN quotes q ON q.id = r.suggested_quote_id LEFT JOIN suppliers s ON s.id = r.suggested_supplier_id
+     WHERE r.state = ? ORDER BY r.received_at DESC LIMIT 200`
+  ).all(state).map((r) => ({ ...r, attachments: JSON.parse(r.attachments || '[]') }));
+  const quotes = db.prepare(
+    "SELECT id, code, event_name, status FROM quotes ORDER BY (status = 'en_espera') DESC, id DESC LIMIT 300"
+  ).all().map((q) => ({
+    ...q,
+    suppliers: db.prepare('SELECT s.id, s.company FROM quote_suppliers qs JOIN suppliers s ON s.id = qs.supplier_id WHERE qs.quote_id = ? ORDER BY s.company').all(q.id),
+  }));
+  res.json({ rows, quotes });
+});
+app.post('/api/replies/:id/assign', asyncH((req, res) => {
+  const quoteId = Number(req.body?.quote_id);
+  const supplierId = Number(req.body?.supplier_id) || null;
+  inbox.assignReply(Number(req.params.id), quoteId, supplierId);
+  res.json({ ok: true, quote: getQuote(quoteId) });
+}));
+const setReplyState = (from, to) => (req, res) => {
+  const r = db.prepare(`UPDATE replies SET state = ? WHERE id = ? AND state IN (${from.map(() => '?').join(',')})`).run(to, req.params.id, ...from);
+  if (!r.changes) return res.status(404).json({ error: 'Correo no encontrado' });
+  res.json({ ok: true });
+};
+app.post('/api/replies/:id/discard', setReplyState(['pendiente'], 'descartada'));
+app.post('/api/replies/:id/restore', setReplyState(['descartada'], 'pendiente'));
+app.delete('/api/replies/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const r = db.prepare("DELETE FROM replies WHERE id = ? AND state = 'descartada'").run(id);
+  if (!r.changes) return res.status(400).json({ error: 'Solo se pueden eliminar correos descartados' });
+  fs.rmSync(path.join(inbox.ATTACH_DIR, String(id)), { recursive: true, force: true });
+  res.json({ ok: true });
+});
 app.get('/api/replies/:id/files/:i', (req, res) => {
   const r = db.prepare('SELECT attachments FROM replies WHERE id = ?').get(req.params.id);
   const a = r && JSON.parse(r.attachments || '[]')[Number(req.params.i)];
