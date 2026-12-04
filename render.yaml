@@ -42,7 +42,7 @@ services:
         value: icontreras@rla-latam.com
       - key: APP_NAME
         value: Cotizador RLA SAV
-      - key: DRIVE_WEBHOOK_URL         # URL del script de Google Drive (ver README: Excel en Google Drive)
+      - key: DRIVE_WEBHOOK_URL         # opcional (modo antiguo); normalmente vacío. Ver README: Excel en Google Drive
         sync: false
-      - key: DRIVE_WEBHOOK_TOKEN       # la misma clave puesta en el script
+      - key: DRIVE_WEBHOOK_TOKEN       # clave compartida con el script de Google (TOKEN)
         sync: false

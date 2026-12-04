@@ -17,7 +17,13 @@ const STATUS = {
 };
 const TZ = process.env.TZ_DISPLAY || 'America/Santiago';
 
-const driveConfigured = () => !!(process.env.DRIVE_WEBHOOK_URL && process.env.DRIVE_WEBHOOK_TOKEN);
+// Two ways to connect:
+//  - 'pull' (recommended): only DRIVE_WEBHOOK_TOKEN is set. The Apps Script runs on a timer in the user's
+//    account and fetches GET /drive-export?token=… — works even when Google Workspace blocks public web apps.
+//  - 'push': DRIVE_WEBHOOK_URL is also set. The app POSTs to the Apps Script web app after each change.
+const driveToken = () => process.env.DRIVE_WEBHOOK_TOKEN || '';
+const driveMode = () => (!driveToken() ? null : process.env.DRIVE_WEBHOOK_URL ? 'push' : 'pull');
+const driveConfigured = () => driveMode() === 'push';
 
 // SQLite 'datetime(now)' values are UTC without zone; form values (2026-12-12T09:36) are already local.
 function fmtUtc(v) {
@@ -100,7 +106,7 @@ async function syncNow({ force = false } = {}) {
   if (running) return running;
   running = (async () => {
     const sheets = snapshot();
-    const hash = crypto.createHash('sha1').update(JSON.stringify(sheets)).digest('hex');
+    const hash = hashOf(sheets);
     if (!force && hash === getSetting('drive_hash')) return { ok: true, unchanged: true };
     try {
       const r = await fetch(process.env.DRIVE_WEBHOOK_URL, {
@@ -140,12 +146,57 @@ function scheduleSync(delayMs = 15000) {
   timer.unref?.();
 }
 
+const hashOf = (sheets) => crypto.createHash('sha1').update(JSON.stringify(sheets)).digest('hex');
+
+function tokenOk(given) {
+  const t = driveToken();
+  if (!t || !given) return false;
+  const a = crypto.createHash('sha256').update(String(given)).digest();
+  const b = crypto.createHash('sha256').update(t).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+/** Pull mode: data requested by the Apps Script. `since` = hash it already wrote. */
+function exportFor(since) {
+  const sheets = snapshot();
+  const hash = hashOf(sheets);
+  const base = { ok: true, hash, folder: process.env.DRIVE_FOLDER || 'Cotizaciones', file: process.env.DRIVE_FILE || 'Cotizaciones RLA SAV' };
+  if (since && since === hash) return { ...base, unchanged: true };
+  return { ...base, sheets, updated: fmtUtc(new Date().toISOString()) };
+}
+
+/** Pull mode: the script confirms it wrote the sheet (or reports an error). */
+function ack({ hash, url, error }) {
+  const prev = lastSync();
+  if (error) {
+    setSetting('drive_last', JSON.stringify({ at: new Date().toISOString(), ok: false, error: String(error).slice(0, 300), url: url || prev.url || '', mode: 'pull' }));
+    require('./alerts').alert('drive', 'No se pudo actualizar el Excel en Google Drive', String(error), { level: 'warning', throttleMinutes: 360 }).catch(() => {});
+    return;
+  }
+  if (hash) setSetting('drive_hash', hash);
+  setSetting('drive_last', JSON.stringify({ at: new Date().toISOString(), ok: true, url: url || prev.url || '', mode: 'pull' }));
+}
+
 function lastSync() {
   try { return JSON.parse(getSetting('drive_last') || '{}'); } catch (_) { return {}; }
 }
 
 /** Also sync periodically, to catch changes from the mailbox reader. */
 function startSync() {
+  if (driveMode() === 'pull') {
+    // warn the admin if the script stopped asking for data
+    setInterval(() => {
+      const l = lastSync();
+      const at = l.at ? new Date(l.at).getTime() : 0;
+      if (at && Date.now() - at > 60 * 60000) {
+        require('./alerts').alert('drive-stale', 'El Excel de Google Drive no se actualiza hace más de 1 hora',
+          'El script de Google no ha pedido datos. Revisa en script.google.com → Activadores que exista el activador de "sincronizar".',
+          { level: 'warning', throttleMinutes: 720 }).catch(() => {});
+      }
+    }, 15 * 60000).unref?.();
+    console.log('Google Drive: el script de Google pide los datos periódicamente (modo pull)');
+    return;
+  }
   if (!driveConfigured()) return;
   const minutes = Number(process.env.DRIVE_SYNC_MINUTES || 5);
   setTimeout(() => syncNow().catch(() => {}), 20000).unref?.();
@@ -153,4 +204,4 @@ function startSync() {
   console.log(`Google Drive: Excel "Cotizaciones" se actualiza con cada cambio (y cada ${minutes} min)`);
 }
 
-module.exports = { snapshot, syncNow, scheduleSync, startSync, lastSync, driveConfigured };
+module.exports = { snapshot, syncNow, scheduleSync, startSync, lastSync, driveConfigured, driveMode, tokenOk, exportFor, ack };

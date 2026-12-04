@@ -67,3 +67,29 @@ test('sincroniza cotizaciones, proveedores y respuestas con Google Drive', async
   server.close();
   hook.close();
 });
+
+test('modo pull: el script de Google pide los datos con su clave', async () => {
+  delete process.env.DRIVE_WEBHOOK_URL;
+  process.env.DRIVE_WEBHOOK_TOKEN = 'clave-pull';
+  process.env.APP_PASSWORD = 'secreta-app';
+  const app = require('../src/server');
+  const drive = require('../src/drive');
+  const server = await new Promise((r) => { const s = app.listen(0, () => r(s)); });
+  const base = `http://localhost:${server.address().port}`;
+  assert.equal(drive.driveMode(), 'pull');
+
+  assert.equal((await fetch(base + '/drive-export?token=mala')).status, 403);
+  const r1 = await (await fetch(base + '/drive-export?token=clave-pull')).json();
+  assert.ok(r1.ok && r1.sheets.Cotizaciones.length >= 2 && r1.hash);
+  const r2 = await (await fetch(`${base}/drive-export?token=clave-pull&since=${r1.hash}`)).json();
+  assert.ok(r2.unchanged && !r2.sheets);
+
+  const ack = await fetch(base + '/drive-export/ack', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: 'clave-pull', hash: r1.hash, url: 'https://docs.google.com/spreadsheets/d/y' }) });
+  assert.equal(ack.status, 200);
+  assert.equal(drive.lastSync().url, 'https://docs.google.com/spreadsheets/d/y');
+  assert.equal(drive.lastSync().ok, true);
+  // el resto de la app sigue protegida con la contraseña
+  assert.equal((await fetch(base + '/api/drive')).status, 401);
+  delete process.env.APP_PASSWORD;
+  server.close();
+});

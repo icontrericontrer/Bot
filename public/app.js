@@ -773,7 +773,8 @@
       ${d.configured ? `
         <p class="muted small" style="margin-top:-6px">Todas las cotizaciones, proveedores invitados, respuestas y asignaciones se guardan solas en la hoja <b>Cotizaciones RLA SAV</b> de la carpeta <b>Cotizaciones</b>.</p>
         <p class="small">${last.at ? `Última actualización: <b>${fmtDate(last.at)}</b> ${last.ok ? '✅' : '⚠️ ' + esc(last.error || '')}` : 'Aún no se ha actualizado.'}</p>
-        <div class="btn-row">${last.url ? `<a class="btn" href="${esc(last.url)}" target="_blank" rel="noopener">Abrir en Drive</a>` : ''}<button class="btn primary" id="driveNow">Actualizar ahora</button></div>`
+        ${d.mode === 'pull' ? '<p class="muted small">El script de Google revisa cada 5 minutos si hay cambios y actualiza la hoja.</p>' : ''}
+        <div class="btn-row">${last.url ? `<a class="btn" href="${esc(last.url)}" target="_blank" rel="noopener">Abrir en Drive</a>` : ''}${d.mode === 'push' ? '<button class="btn primary" id="driveNow">Actualizar ahora</button>' : '<button class="btn primary" id="driveClose">Cerrar</button>'}</div>`
       : `<p class="small">Aún no está conectado. Hay que instalar un pequeño script en tu Google Drive (5 minutos): ver la sección <b>“Excel en Google Drive”</b> del README.</p>
          <div class="btn-row"><button class="btn primary" id="driveClose">Entendido</button></div>`}`,
     (sh) => {

@@ -33,6 +33,18 @@ app.get('/healthz', (req, res) => {
   }
 });
 
+// Google Drive (pull mode): the Apps Script fetches the data with its own token, not the app password
+app.get('/drive-export', (req, res) => {
+  if (drive.driveMode() !== 'pull' && drive.driveMode() !== 'push') return res.status(404).json({ ok: false, error: 'Drive no configurado' });
+  if (!drive.tokenOk(req.query.token)) return res.status(403).json({ ok: false, error: 'Clave (token) incorrecta' });
+  res.json(drive.exportFor(String(req.query.since || '')));
+});
+app.post('/drive-export/ack', (req, res) => {
+  if (!drive.tokenOk(req.body?.token)) return res.status(403).json({ ok: false, error: 'Clave (token) incorrecta' });
+  drive.ack(req.body || {});
+  res.json({ ok: true });
+});
+
 // ---------- auth (HTTP Basic, only if APP_PASSWORD is set) ----------
 app.use((req, res, next) => {
   const pass = process.env.APP_PASSWORD;
@@ -141,7 +153,7 @@ app.get('/api/config', (req, res) => {
   res.json({
     appName: APP_NAME,
     company: process.env.COMPANY_NAME || APP_NAME,
-    driveConfigured: drive.driveConfigured(),
+    driveConfigured: !!drive.driveMode(),
     emailConfigured: msg.emailConfigured(),
     whatsappConfigured: msg.whatsappConfigured(),
     inboxConfigured: inbox.inboxConfigured(),
@@ -601,9 +613,10 @@ app.get('/api/stats', (req, res) => {
 });
 
 // ---------- Excel in Google Drive ----------
-app.get('/api/drive', (req, res) => res.json({ configured: drive.driveConfigured(), last: drive.lastSync() }));
+app.get('/api/drive', (req, res) => res.json({ configured: !!drive.driveMode(), mode: drive.driveMode(), last: drive.lastSync() }));
 app.post('/api/drive/sync', asyncH(async (req, res) => {
-  if (!drive.driveConfigured()) throw bad('Google Drive no está configurado (falta DRIVE_WEBHOOK_URL y DRIVE_WEBHOOK_TOKEN)');
+  if (drive.driveMode() === 'pull') throw bad('En este modo el script de Google pide los datos solo, cada 5 minutos. Para forzarlo ahora: script.google.com → tu proyecto → función "sincronizar" → Ejecutar.');
+  if (!drive.driveConfigured()) throw bad('Google Drive no está configurado (falta DRIVE_WEBHOOK_TOKEN)');
   const r = await drive.syncNow({ force: true });
   if (!r.ok) throw bad('No se pudo actualizar Drive: ' + r.error, 502);
   res.json({ ...r, last: drive.lastSync() });

@@ -205,17 +205,17 @@ Estados: una cotización está **en espera**, **adjudicada** o **cancelada**; ca
 
 ## Excel en Google Drive
 La app mantiene actualizada la hoja **Cotizaciones RLA SAV** dentro de la carpeta **Cotizaciones** de tu Google Drive,
-con pestañas *Cotizaciones*, *Proveedores por cotización*, *Respuestas*, *Proveedores* e *Info*. Se actualiza unos segundos
-después de cada cambio en la app y cada 5 minutos (para las respuestas leídas del correo). Se puede descargar como Excel
-(Archivo → Descargar → .xlsx). En el Panel, el botón **📁 Drive** muestra la última actualización y permite forzarla.
+con pestañas *Cotizaciones*, *Proveedores por cotización*, *Respuestas*, *Proveedores* e *Info*. Un pequeño script en tu
+cuenta de Google le pide los datos a la app cada 5 minutos (solo reescribe la hoja si hubo cambios). Se puede descargar
+como Excel (Archivo → Descargar → .xlsx). En el Panel, el botón **📁 Drive** muestra la última actualización.
 
 Instalación (una vez, con la cuenta de Google donde quieres la carpeta):
-1. Abre https://script.google.com → **Proyecto nuevo**. Ponle de nombre "Cotizador RLA SAV → Drive".
-2. Borra lo que aparece y pega el contenido de [`deploy/google-drive/Codigo.gs`](deploy/google-drive/Codigo.gs).
-3. En la línea `const TOKEN = 'CAMBIA-ESTA-CLAVE';` reemplaza por una clave larga inventada (ej. 30 letras y números). Guarda (💾).
-4. Opcional: elige la función `prueba` y pulsa **Ejecutar**; Google pedirá permisos (Drive y Hojas de cálculo) → acepta. Se crea la carpeta y la hoja.
-5. **Implementar → Nueva implementación** → tipo **Aplicación web** · *Ejecutar como*: **Yo** · *Quién tiene acceso*: **Cualquier usuario** → Implementar → copia la **URL de la aplicación web**.
-6. En Render → tu servicio → **Environment**: `DRIVE_WEBHOOK_URL` = esa URL y `DRIVE_WEBHOOK_TOKEN` = la clave del paso 3 → Save (la app se reinicia).
-7. En la app: Panel → 📁 Drive → **Actualizar ahora**.
+1. Inventa una clave larga (ej. 30 letras y números). En Render → tu servicio → **Environment**: crea `DRIVE_WEBHOOK_TOKEN` con esa clave
+   y **borra** `DRIVE_WEBHOOK_URL` si existe → Save.
+2. Abre https://script.google.com → **Proyecto nuevo** y pega el contenido de [`deploy/google-drive/Codigo.gs`](deploy/google-drive/Codigo.gs).
+3. Completa `APP_URL` (la dirección de la app, ej. `https://cotizador-condor.onrender.com`) y `TOKEN` (la clave del paso 1). Guarda.
+4. Elige la función **`instalar`** → **Ejecutar** → acepta los permisos (Drive, Hojas de cálculo, conexión externa y activadores).
+5. Listo. Para forzar una actualización: función **`sincronizar`** → Ejecutar. Los activadores se ven en el menú ⏰ *Activadores*.
 
-Si cambias el código del script, usa **Implementar → Administrar implementaciones → editar → Nueva versión** para mantener la misma URL.
+No hace falta "Implementar" el script, por eso funciona aunque Google Workspace bloquee las aplicaciones web públicas.
+Si el script deja de pedir datos por más de 1 hora, el administrador recibe un aviso.
