@@ -247,3 +247,14 @@ En *Inicio → 📧 Conectar mi correo* (o *Mi cuenta*):
 - Si el correo personal falla al enviar, la cotización sale igual desde la casilla de la empresa y el administrador recibe un aviso.
 - Los correos sin número de cotización que lleguen al correo personal (*Posibles respuestas*) solo los ve su dueño; los de la
   casilla de la empresa, solo el administrador.
+
+### Negociar con un proveedor
+- Responde al proveedor **desde el mismo correo** donde te llegó su respuesta (Gmail, etc.), sin quitar el código COT del asunto.
+  La app lee la carpeta *Enviados* de ese correo y deja tu mensaje en la conversación de la cotización (↩️ *Respondimos*).
+  Si el proveedor responde con un nuevo precio, ese pasa a ser el valor registrado.
+- Al **asignar**, la app propone el último valor recibido (puedes editarlo o tocar otro de los valores recibidos), permite
+  agregar un mensaje y muestra **cómo quedará el correo de aprobación** antes de *Aceptar y enviar*.
+
+### Pie de firma
+Cada usuario pone su teléfono y su pie de firma en *Inicio → Mi cuenta*; la app muestra un aviso hasta que lo complete.
+Los correos a proveedores terminan con "Saludos cordiales," y ese pie de firma.

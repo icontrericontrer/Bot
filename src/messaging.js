@@ -77,12 +77,16 @@ function sender(quote) {
   const c = cfg();
   return { ...c, sender: quote?.created_by_name || c.sender, senderPhone: quote?.created_by_name ? quote.created_by_phone || '' : c.senderPhone };
 }
+// the creator's own "pie de firma" (Mi cuenta) replaces the default name / company / phone lines
+const ownSignature = (quote) => String(quote?.created_by_signature || '').trim();
 function signature(quote) {
+  if (ownSignature(quote)) return `<p style="margin-top:24px">Saludos cordiales,<br>${ownSignature(quote).split('\n').map((l) => esc(l)).join('<br>')}</p>`;
   const c = sender(quote);
   const lines = [c.sender ? `<strong>${esc(c.sender)}</strong>` : '', c.sender ? esc(c.company) : `<strong>${esc(c.company)}</strong>`, esc(c.senderPhone)].filter(Boolean);
   return `<p style="margin-top:24px">Saludos cordiales,<br>${lines.join('<br>')}</p>`;
 }
 function signatureText(quote) {
+  if (ownSignature(quote)) return `Saludos cordiales,\n${ownSignature(quote)}`;
   const c = sender(quote);
   return ['Saludos cordiales,', c.sender, c.company, c.senderPhone].filter(Boolean).join('\n');
 }
@@ -143,6 +147,7 @@ function approvalTemplate(quote, supplier, qs) {
 <p>¡Buenas noticias! Le confirmamos que <strong>su cotización ha sido aprobada</strong> y queremos trabajar con ustedes en este servicio.</p>
 <ul>${items.map((i) => `<li>${esc(i.quantity)} x ${esc(i.type)}${i.model ? ' – ' + esc(i.model) : ''}</li>`).join('')}</ul>
 ${qs?.price ? `<p>Valor acordado: <strong>${esc(qs.price)}</strong></p>` : ''}
+${qs?.final_message ? `<p>${esc(qs.final_message).replace(/\n/g, '<br>')}</p>` : ''}
 <table style="width:100%;border-collapse:collapse">${detailRows(quote)
     .map(([k, v]) => `<tr><td style="padding:6px 8px 6px 0;color:#52606d;vertical-align:top;white-space:nowrap">${esc(k)}</td><td style="padding:6px 0"><strong>${esc(v)}</strong></td></tr>`)
     .join('')}</table>
@@ -154,6 +159,7 @@ ${signature(quote)}`);
     `Le confirmamos que su cotización ${quote.code} ha sido APROBADA.`,
     ...items.map((i) => `• ${i.quantity} x ${i.type}${i.model ? ' – ' + i.model : ''}`),
     qs?.price ? `Valor acordado: ${qs.price}` : '',
+    qs?.final_message ? `\n${qs.final_message}` : '',
     '',
     ...detailRows(quote).map(([k, v]) => `${k}: ${v}`),
     '',
@@ -169,9 +175,9 @@ function rejectionTemplate(quote, supplier) {
   const html = layout(subject, `
 <p>Hola ${esc(supplier.contact || supplier.company)},</p>
 <p>Muchas gracias por su tiempo y por la cotización enviada para <strong>${esc(quote.event_name || quote.code)}</strong>.</p>
-<p>Le informamos que en esta oportunidad hemos decidido trabajar con otro proveedor. Valoramos mucho su disposición y esperamos contar con ustedes en próximos proyectos.</p>
+<p>Le informamos que en esta oportunidad se ha decidido no avanzar con esta propuesta. Agradecemos mucho su disposición y esperamos contar con ustedes en los próximos proyectos.</p>
 ${signature(quote)}`);
-  const text = `Hola ${supplier.contact || supplier.company},\n\nMuchas gracias por su tiempo y por la cotización enviada para ${quote.event_name || quote.code}.\n\nLe informamos que en esta oportunidad hemos decidido trabajar con otro proveedor. Valoramos mucho su disposición y esperamos contar con ustedes en próximos proyectos.\n\n${signatureText(quote)}`;
+  const text = `Hola ${supplier.contact || supplier.company},\n\nMuchas gracias por su tiempo y por la cotización enviada para ${quote.event_name || quote.code}.\n\nLe informamos que en esta oportunidad se ha decidido no avanzar con esta propuesta. Agradecemos mucho su disposición y esperamos contar con ustedes en los próximos proyectos.\n\n${signatureText(quote)}`;
   return { subject, html, text };
 }
 
@@ -179,9 +185,9 @@ function cancellationTemplate(quote, supplier) {
   const subject = `Cotización ${quote.code}${quote.event_name ? ' – ' + quote.event_name : ''}: solicitud cancelada`;
   const html = layout(subject, `
 <p>Hola ${esc(supplier.contact || supplier.company)},</p>
-<p>Le informamos que la solicitud de cotización <strong>${esc(quote.code)}</strong> ha sido cancelada por nuestra parte. Muchas gracias por su tiempo y disposición.</p>
+<p>Le informamos que la solicitud de cotización <strong>${esc(quote.code)}</strong> ha sido cancelada por decisión interna de la compañía. De igual forma, muchas gracias por su tiempo y disposición.</p>
 ${signature(quote)}`);
-  const text = `Hola ${supplier.contact || supplier.company},\n\nLe informamos que la solicitud de cotización ${quote.code} ha sido cancelada por nuestra parte. Muchas gracias por su tiempo y disposición.\n\n${signatureText(quote)}`;
+  const text = `Hola ${supplier.contact || supplier.company},\n\nLe informamos que la solicitud de cotización ${quote.code} ha sido cancelada por decisión interna de la compañía. De igual forma, muchas gracias por su tiempo y disposición.\n\n${signatureText(quote)}`;
   return { subject, html, text };
 }
 
@@ -200,13 +206,14 @@ function accountTransport(acc) {
   return personal.get(k);
 }
 
+const APP_HEADERS = { 'X-Cotizador': 'RLA SAV' };
 async function sendEmail(to, { subject, html, text, isAlert = false, bcc = '', account = null }) {
   if (!to) return { status: 'omitido', error: 'Proveedor sin email' };
   if (account) {
     // personal mailbox of the user who created the quote
     try {
       await accountTransport(account).sendMail({
-        from: { name: account.name, address: account.email }, to, subject, html, text,
+        from: { name: account.name, address: account.email }, to, subject, html, text, headers: APP_HEADERS,
         bcc: [...new Set([process.env.MAIL_BCC, bcc].filter(Boolean))].join(', ') || undefined,
       });
       return { status: 'enviado', from: account.email };
@@ -228,6 +235,7 @@ async function sendEmail(to, { subject, html, text, isAlert = false, bcc = '', a
       subject,
       html,
       text,
+      headers: APP_HEADERS,
     });
     return { status: 'enviado' };
   } catch (e) {

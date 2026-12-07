@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   expires_at TEXT NOT NULL
 );`);
-for (const [table, col, def] of [['quotes', 'created_by', 'INTEGER'], ['quotes', 'closed_by', 'INTEGER']]) {
+for (const [table, col, def] of [['quotes', 'created_by', 'INTEGER'], ['quotes', 'closed_by', 'INTEGER'], ['users', 'signature', 'TEXT']]) {
   if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
 }
 
@@ -52,6 +52,7 @@ function checkPassword(pw, stored) {
 
 const publicUser = (u) => u && {
   id: u.id, name: u.name, email: u.email, phone: u.phone, role: u.role, status: u.status, created_at: u.created_at, last_login: u.last_login,
+  signature: u.signature || '',
   ...(u.id ? require('./mailaccounts').publicMail(u) : {}),
 };
 const getUser = (id) => db.prepare('SELECT * FROM users WHERE id = ?').get(id);
@@ -186,8 +187,9 @@ router.put('/auth/me', requireUser, (req, res) => {
   if (!req.user.id) return fail(res, 400, 'Sin usuario');
   const name = String(req.body?.name ?? req.user.name).trim();
   const phone = String(req.body?.phone ?? req.user.phone).trim();
+  const signature = String(req.body?.signature ?? req.user.signature ?? '').replace(/\r/g, '').trim().slice(0, 600);
   if (!name) return fail(res, 400, 'Escribe tu nombre');
-  db.prepare('UPDATE users SET name = ?, phone = ? WHERE id = ?').run(name, phone, req.user.id);
+  db.prepare('UPDATE users SET name = ?, phone = ?, signature = ? WHERE id = ?').run(name, phone, signature, req.user.id);
   if (req.body?.new_password) {
     if (!checkPassword(String(req.body.current_password || ''), req.user.password_hash)) return fail(res, 400, 'La contraseña actual no es correcta');
     if (String(req.body.new_password).length < 8) return fail(res, 400, 'La nueva contraseña debe tener al menos 8 caracteres');

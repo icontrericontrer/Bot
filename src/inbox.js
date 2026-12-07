@@ -17,6 +17,7 @@ const ATTACH_DIR = path.join(DATA_DIR, 'adjuntos');
   add('reason', 'TEXT');
   add('suggested_quote_id', 'INTEGER');
   add('suggested_supplier_id', 'INTEGER');
+  add('direction', "TEXT NOT NULL DEFAULT 'entrante'"); // entrante (supplier → us) | saliente (us → supplier)
 }
 const MAX_ATTACHMENT = 15 * 1024 * 1024;
 const CODE_RE = /\bCOT-(\d{4,})\b/i;
@@ -251,7 +252,7 @@ function markResponded(quoteId, supplierId, receivedAt, price, body) {
   db.prepare(
     `UPDATE quote_suppliers SET
        responded_at = COALESCE(responded_at, ?),
-       price = CASE WHEN (price IS NULL OR price = '') AND ? IS NOT NULL THEN ? ELSE price END,
+       price = CASE WHEN ? IS NOT NULL THEN ? ELSE price END,
        response_notes = CASE WHEN response_notes IS NULL OR response_notes = '' THEN ? ELSE response_notes END,
        status = CASE WHEN status = 'enviada' THEN 'respondida' ELSE status END
      WHERE quote_id = ? AND supplier_id = ?`
@@ -337,6 +338,76 @@ async function processRaw(raw, { ownAddress = cfg().user, mailboxUserId = null }
   return { status: 'candidate', replyId, score: c.score, suggestedQuoteId: c.quoteId, suggestedSupplierId: c.supplierId, price };
 }
 
+/**
+ * A message from our "Enviados" folder: a reply we wrote to a supplier from the mailbox itself (negotiation:
+ * counter-offer, change in the request…). Recorded in the quote's conversation, not as a supplier reply.
+ */
+async function processSent(raw, { mailboxUserId = null } = {}) {
+  const parsed = await simpleParser(raw);
+  if (parsed.headers.get('x-cotizador')) return { status: 'ignored', reason: 'enviado por la app' };
+  const subject = String(parsed.subject || '');
+  const text = parsed.text || htmlToText(parsed.html);
+  const code = (subject.match(CODE_RE) || [])[0] || (text.match(CODE_RE) || [])[0];
+  const quote = code ? db.prepare('SELECT id FROM quotes WHERE upper(code) = ?').get(code.toUpperCase()) : null;
+  if (!quote) return { status: 'ignored', reason: 'sin cotización' };
+  // emails sent by the app before this header existed have exactly the subject we logged
+  if (db.prepare('SELECT 1 FROM messages WHERE quote_id = ? AND subject = ?').get(quote.id, subject)) return { status: 'ignored', reason: 'enviado por la app' };
+  const to = [...(parsed.to?.value || []), ...(parsed.cc?.value || [])].map((a) => String(a.address || '').toLowerCase()).filter(Boolean);
+  let supplierId = null;
+  for (const addr of to) {
+    const id = findSupplier(addr, quote.id);
+    if (id && db.prepare('SELECT 1 FROM quote_suppliers WHERE quote_id = ? AND supplier_id = ?').get(quote.id, id)) { supplierId = id; break; }
+  }
+  if (!supplierId) return { status: 'ignored', reason: 'no va a un proveedor de la cotización' };
+  const fromAddr = String(parsed.from?.value?.[0]?.address || '').toLowerCase();
+  const messageId = parsed.messageId || `sent|${fromAddr}|${parsed.date?.toISOString()}|${subject}`;
+  if (db.prepare('SELECT 1 FROM replies WHERE message_id = ?').get(messageId)) return { status: 'duplicate' };
+  const body = stripQuoted(text).slice(0, 20000);
+  const r = db.prepare(
+    `INSERT INTO replies (quote_id, supplier_id, message_id, from_addr, from_name, subject, body, price_detected, received_at, state, reason, mailbox_user_id, direction)
+     VALUES (?,?,?,?,?,?,?,?,?,'asignada',?,?,'saliente')`
+  ).run(quote.id, supplierId, messageId, fromAddr, parsed.from?.value?.[0]?.name || '', subject, body,
+    extractPrice(body), (parsed.date || new Date()).toISOString(), 'Respuesta enviada desde el correo', mailboxUserId);
+  saveAttachments(Number(r.lastInsertRowid), parsed);
+  return { status: 'sent', replyId: Number(r.lastInsertRowid), quoteId: quote.id, supplierId };
+}
+
+/** Read the mailbox's sent folder for replies we wrote to suppliers. */
+async function checkSent(client, b, summary) {
+  const boxes = await client.list();
+  const sent = boxes.find((m) => m.specialUse === '\\Sent') || boxes.find((m) => /^(sent|enviados|elementos enviados|sent items|\[gmail\]\/(sent mail|enviados))$/i.test(m.path));
+  if (!sent) return;
+  const key = b.key + ':sent';
+  const lock = await client.getMailboxLock(sent.path);
+  try {
+    const validity = String(client.mailbox.uidValidity);
+    let lastUid = getSetting('imap_uidvalidity' + key) === validity ? Number(getSetting('imap_last_uid' + key) || 0) : 0;
+    const sinceSetting = b.userId ? getSetting('imap_since' + b.key) : null;
+    const since = sinceSetting ? new Date(sinceSetting) : new Date(Date.now() - 14 * 864e5);
+    const uids = ((await client.search(lastUid ? { uid: `${lastUid + 1}:*` } : { since }, { uid: true })) || []).filter((u) => u > lastUid);
+    const wanted = [];
+    if (uids.length) {
+      for await (const m of client.fetch(uids.join(','), { envelope: true, uid: true }, { uid: true })) {
+        if (CODE_RE.test(m.envelope?.subject || '')) wanted.push(m.uid);
+        lastUid = Math.max(lastUid, m.uid);
+      }
+    }
+    for (const uid of wanted) {
+      const m = await client.fetchOne(String(uid), { source: true }, { uid: true });
+      try {
+        const r = await processSent(m.source, { mailboxUserId: b.userId });
+        if (r.status === 'sent') summary.sent = (summary.sent || 0) + 1;
+      } catch (e) {
+        console.error('[enviados] error procesando mensaje', uid, e.message);
+      }
+    }
+    setSetting('imap_uidvalidity' + key, validity);
+    setSetting('imap_last_uid' + key, lastUid);
+  } finally {
+    lock.release();
+  }
+}
+
 /** Assign a reply (candidate or unmatched) to a quote and supplier. */
 function assignReply(replyId, quoteId, supplierId) {
   const r = db.prepare('SELECT * FROM replies WHERE id = ?').get(replyId);
@@ -408,6 +479,11 @@ async function checkMailbox(b, summary) {
   } finally {
     lock.release();
   }
+  try {
+    await checkSent(client, b, summary);
+  } catch (e) {
+    console.error('[enviados]', b.label, e.message);
+  }
   await client.logout().catch(() => {});
 }
 
@@ -463,4 +539,4 @@ function startPolling() {
   console.log(`📥 Revisando respuestas de proveedores cada ${cfg().minutes} min${inboxConfigured() ? ' en ' + cfg().user : ''} (+ correos personales conectados)`);
 }
 
-module.exports = { assignReply, markResponded, scoreCandidate, processRaw, checkInbox, startPolling, lastCheck, inboxConfigured, extractPrice, stripQuoted, ATTACH_DIR };
+module.exports = { assignReply, markResponded, scoreCandidate, processRaw, processSent, checkInbox, startPolling, lastCheck, inboxConfigured, extractPrice, stripQuoted, ATTACH_DIR };

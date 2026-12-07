@@ -143,6 +143,11 @@
       </div>`;
     $('#accountBtn').addEventListener('click', accountSheet);
     $('#mailBtnHome')?.addEventListener('click', mailSheet);
+    if (profileMissing()) {
+      const miss = [!String(me.phone || '').trim() && 'tu teléfono', !String(me.signature || '').trim() && 'tu pie de firma'].filter(Boolean).join(' y ');
+      $('.hello').insertAdjacentHTML('afterend', `<button type="button" class="alert-banner" id="sigBanner">✍️ <b>Completa ${miss}</b> para que salgan en los correos de cotización que envíes · completar</button>`);
+      $('#sigBanner').addEventListener('click', accountSheet);
+    }
     $('#logoutBtn').addEventListener('click', async () => {
       if (!confirm('¿Cerrar sesión?')) return;
       await api('/auth/logout', { method: 'POST' }).catch(() => {});
@@ -226,12 +231,21 @@
     route();
   }
 
+  // default signature (what the emails use when the user didn't write one) and a suggestion to start from
+  const sigDefault = (name = me.name, phone = me.phone) => [name, config.company, phone].filter(Boolean).join('\n');
+  const sigSuggestion = (name = me.name, phone = me.phone) => [name, 'Cargo', config.company, phone || '+56 9 ….'].filter(Boolean).join('\n');
+  const profileMissing = () => me && (!String(me.phone || '').trim() || !String(me.signature || '').trim());
+
   function accountSheet() {
     openSheet(`
       <h3>👤 Mi cuenta</h3>
       <form id="accForm">
         <div class="field"><label for="m_name">Nombre (aparece en la firma de los correos)</label><input id="m_name" value="${esc(me.name)}" required></div>
-        <div class="field"><label for="m_phone">Teléfono</label><input type="tel" id="m_phone" value="${esc(me.phone || '')}"></div>
+        <div class="field"><label for="m_phone">Teléfono</label><input type="tel" id="m_phone" value="${esc(me.phone || '')}" placeholder="+56 9 1234 5678"></div>
+        <div class="field"><label for="m_sig">Pie de firma de tus correos de cotización</label>
+          <textarea id="m_sig" rows="4" placeholder="${esc(sigSuggestion())}">${esc(me.signature || '')}</textarea>
+          <small class="muted">Una línea por renglón: nombre, cargo, empresa, teléfono… Así termina cada correo que envíes a un proveedor:</small>
+          <div class="sig-preview" id="m_sigPrev"></div></div>
         <div class="field"><label>Correo</label><input value="${esc(me.email)}" disabled></div>
         <div class="field"><label>Tipo de usuario</label><input value="${esc(ROLE[me.role] || me.role)}" disabled></div>
         ${canConnectMail() ? `<div class="mail-box">
@@ -249,6 +263,13 @@
         <div class="btn-row"><button type="button" class="btn" id="accClose">Cerrar</button><button type="submit" class="btn primary">Guardar</button></div>
       </form>`,
     (sh) => {
+      const prev = () => {
+        const sig = $('#m_sig', sh).value.trim() || sigDefault($('#m_name', sh).value, $('#m_phone', sh).value);
+        $('#m_sigPrev', sh).innerHTML = 'Saludos cordiales,<br>' + sig.split('\n').map(esc).join('<br>');
+      };
+      ['#m_sig', '#m_name', '#m_phone'].forEach((id) => $(id, sh).addEventListener('input', prev));
+      prev();
+      if (!me.signature) $('#m_sig', sh).addEventListener('focus', (e) => { if (!e.target.value) { e.target.value = sigSuggestion($('#m_name', sh).value, $('#m_phone', sh).value); prev(); } }, { once: true });
       $('#accClose', sh).addEventListener('click', closeSheet);
       $('#mailEdit', sh)?.addEventListener('click', mailSheet);
       $('#mailOff', sh)?.addEventListener('click', async () => {
@@ -268,7 +289,7 @@
       });
       $('#accForm', sh).addEventListener('submit', async (e) => {
         e.preventDefault();
-        const body = { name: $('#m_name', sh).value, phone: $('#m_phone', sh).value };
+        const body = { name: $('#m_name', sh).value, phone: $('#m_phone', sh).value, signature: $('#m_sig', sh).value };
         if ($('#m_new', sh).value) Object.assign(body, { current_password: $('#m_cur', sh).value, new_password: $('#m_new', sh).value });
         try {
           me = (await api('/auth/me', { method: 'PUT', body })).user;
@@ -1359,7 +1380,7 @@
         </div>`).join('')}
       ${unmatchedHtml(q)}
       ${open ? `
-        <label class="toggle checked" style="margin-top:10px"><input type="checkbox" class="notifyOthers" checked><span class="t"><strong>Avisar a los no seleccionados</strong><small>Email de agradecimiento: "en esta oportunidad trabajaremos con otro proveedor"</small></span></label>
+        <label class="toggle checked" style="margin-top:10px"><input type="checkbox" class="notifyOthers" checked><span class="t"><strong>Avisar a los no seleccionados</strong><small>Email de agradecimiento: "en esta oportunidad se ha decidido no avanzar con esta propuesta"</small></span></label>
         <div class="btn-row">
           <button type="button" class="btn danger cancelQ">Cancelar</button>
           <button type="button" class="btn ok award" disabled>🏆 Asignar y notificar</button>
@@ -1375,8 +1396,10 @@
   function repliesHtml(q, list) {
     if (!list.length) return '';
     return list.map((r) => `
-      <div class="reply">
-        <div class="reply-head">📩 <b>Respondió</b> ${fmtDate(r.received_at)}${r.price_detected ? ` · <span class="status st-respondida">💲 ${esc(r.price_detected)}</span>` : ''}</div>
+      <div class="reply ${r.direction === 'saliente' ? 'ours' : ''}">
+        <div class="reply-head">${r.direction === 'saliente'
+          ? `↩️ <b>Respondimos</b> ${fmtDate(r.received_at)}${r.from_name || r.from_addr ? ` <span class="muted">· ${esc(r.from_name || r.from_addr)}</span>` : ''}`
+          : `📩 <b>Respondió</b> ${fmtDate(r.received_at)}${r.price_detected ? ` · <span class="status st-respondida">💲 ${esc(r.price_detected)}</span>` : ''}`}</div>
         ${r.body ? `<div class="reply-body">${esc(r.body)}</div>` : '<div class="muted small">(sin texto)</div>'}
         ${attachmentsHtml(r)}
         ${r.body && r.body.length > 220 ? `<button type="button" class="btn ghost small seeReply" data-reply="${r.id}">Ver respuesta completa</button>` : ''}
@@ -1484,26 +1507,49 @@
       const winner = q.suppliers.find((s) => s.supplier_id === Number(sel.value));
       const others = q.suppliers.filter((s) => s.supplier_id !== winner.supplier_id);
       const notifyOthers = $('.notifyOthers', root).checked;
+      // offers received during the negotiation (oldest → newest); the latest one is proposed as the final value
+      const offers = (q.replies || []).filter((r) => r.supplier_id === winner.supplier_id && r.direction !== 'saliente' && r.price_detected);
+      const proposal = winner.price || offers.at(-1)?.price_detected || '';
+      const chips = [...new Map([...(winner.price ? [[winner.price, 'registrado']] : []), ...offers.map((r) => [r.price_detected, fmtDate(r.received_at)])]).entries()];
       openSheet(`
-        <h3>¿Asignar a ${esc(winner.company)}?</h3>
-        <ul class="result-list">
-          <li>✅ <b>${esc(winner.company)}</b> recibirá el email de <b>aprobación</b>${winner.price ? ` (valor: ${esc(winner.price)})` : ''}.</li>
-          ${others.length ? `<li>${notifyOthers ? '✉️' : '🔕'} ${others.map((o) => esc(o.company)).join(', ')} ${notifyOthers ? 'recibirán un email de agradecimiento indicando que esta vez se trabajará con otro proveedor.' : 'no serán notificados.'}</li>` : ''}
+        <h3>Asignar a ${esc(winner.company)}</h3>
+        <div class="field"><label for="awPrice">Valor final acordado</label><input id="awPrice" value="${esc(proposal)}" placeholder="Ej: $1.850.000 + IVA">
+          ${chips.length ? `<small class="muted">Valores recibidos (toca uno para usarlo):</small><div class="chips" style="margin-top:4px">${chips.map(([p, when]) => `<button type="button" class="chip offer" data-p="${esc(p)}">💲 ${esc(p)} <span class="muted">${esc(when)}</span></button>`).join('')}</div>` : '<small class="muted">No se detectaron precios en las respuestas: escríbelo tú.</small>'}</div>
+        <div class="field"><label for="awMsg">Mensaje adicional en el correo (opcional)</label><textarea id="awMsg" rows="2" placeholder="Ej: incluye el ajuste de horario conversado y despacho el 17/12."></textarea></div>
+        <div class="label">Así se verá el correo de aprobación</div>
+        <div class="mail-preview"><div class="mp-head" id="awHead"></div><iframe id="awFrame" title="Vista previa del correo"></iframe></div>
+        <ul class="result-list" style="margin-top:10px">
+          ${others.length ? `<li>${notifyOthers ? '✉️' : '🔕'} ${others.map((o) => esc(o.company)).join(', ')} ${notifyOthers ? 'recibirán el email de agradecimiento ("se ha decidido no avanzar con esta propuesta").' : 'no serán notificados.'}</li>` : ''}
         </ul>
         <label class="toggle"><input type="checkbox" id="awWa"><span class="t"><strong>También por WhatsApp</strong><small>${config.whatsappConfigured ? 'Vía WhatsApp Business' : 'Te daré los botones para enviarlo'}</small></span></label>
-        <div class="btn-row"><button class="btn" id="awNo">Volver</button><button class="btn ok" id="awYes">Confirmar y enviar</button></div>`,
+        <div class="btn-row"><button class="btn" id="awNo">Volver</button><button class="btn ok" id="awYes">✅ Aceptar y enviar</button></div>`,
       (s) => {
+        let timer = null;
+        const preview = async () => {
+          try {
+            const p = await api(`/quotes/${q.id}/preview/${winner.supplier_id}?kind=aprobacion&price=${encodeURIComponent($('#awPrice', s).value)}&message=${encodeURIComponent($('#awMsg', s).value)}`);
+            $('#awHead', s).innerHTML = `<div><span>Para</span>${esc(p.to || '(sin email)')}</div><div><span>De</span>${esc(p.from || '—')}</div><div><span>Asunto</span><b>${esc(p.subject)}</b></div>`;
+            const f = $('#awFrame', s);
+            f.onload = () => { try { f.style.height = f.contentDocument.body.scrollHeight + 16 + 'px'; } catch (_) {} };
+            f.srcdoc = p.html;
+          } catch (err) { $('#awHead', s).textContent = err.message; }
+        };
+        const later = () => { clearTimeout(timer); timer = setTimeout(preview, 350); };
+        $('#awPrice', s).addEventListener('input', later);
+        $('#awMsg', s).addEventListener('input', later);
+        s.querySelectorAll('.offer').forEach((b) => b.addEventListener('click', () => { $('#awPrice', s).value = b.dataset.p; preview(); }));
+        preview();
         $('#awNo', s).addEventListener('click', closeSheet);
         $('#awYes', s).addEventListener('click', async (e) => {
           e.target.disabled = true;
           e.target.innerHTML = '<span class="spinner"></span> Enviando…';
           try {
-            const r = await api(`/quotes/${q.id}/award`, { method: 'POST', body: { supplier_id: winner.supplier_id, notify_others: notifyOthers, send_whatsapp: $('#awWa', s).checked } });
+            const r = await api(`/quotes/${q.id}/award`, { method: 'POST', body: { supplier_id: winner.supplier_id, notify_others: notifyOthers, send_whatsapp: $('#awWa', s).checked, final_price: $('#awPrice', s).value, message: $('#awMsg', s).value } });
             closeSheet();
             refreshBadge();
             showSendResults([r], 'aprobacion', `${q.code} adjudicada a ${winner.company}`);
             after();
-          } catch (err) { toast(err.message, true); e.target.disabled = false; e.target.textContent = 'Confirmar y enviar'; }
+          } catch (err) { toast(err.message, true); e.target.disabled = false; e.target.textContent = '✅ Aceptar y enviar'; }
         });
       });
     });

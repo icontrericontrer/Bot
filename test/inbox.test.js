@@ -139,3 +139,41 @@ test('respuesta desde nuestra propia casilla cuando es proveedor de la cotizaci�
   r = await inbox.processRaw(eml({ from: `Ignacio <${own}>`, subject: 'Re: Solicitud de cotización COT-0001 – Feria', body: 'Gracias' }), { ownAddress: own });
   assert.equal(r.status, 'ignored');
 });
+
+test('negociación: nuestra respuesta desde Enviados, nueva oferta y valor final editable con vista previa', async () => {
+  const s = (await call('/suppliers', 'POST', { company: 'Negocia Audio', contact: 'Rosa', email: 'rosa@negocia.cl', equipment_types: ['Audio / Sonido'] })).data;
+  const q = (await call('/quotes', 'POST', { items: [{ type: 'Audio / Sonido', quantity: 4 }], event_name: 'Gala', supplier_ids: [s.id], send_whatsapp: false })).data.quote;
+  const own = 'ignacio@legadocondor.cl';
+  // 1) the supplier offers
+  await inbox.processRaw(eml({ from: 'Rosa <rosa@negocia.cl>', subject: `Re: Solicitud de cotización ${q.code} – Gala`, body: 'El valor total es $900.000 + IVA' }), { ownAddress: own });
+  // 2) we answer from Gmail (it lands in "Enviados")
+  const sentEml = (subject, body, headers = '') => Buffer.from(eml({ from: `Ignacio <${own}>`, subject, body, headers }).toString().replace('To: Ignacio <ignacio@legadocondor.cl>', 'To: Rosa <rosa@negocia.cl>'));
+  let r = await inbox.processSent(sentEml(`Re: Solicitud de cotización ${q.code} – Gala`, '¿Pueden mejorar el precio? Necesitamos bajar a 800.000'));
+  assert.equal(r.status, 'sent');
+  // copies of emails sent by the app itself are not taken as our reply
+  assert.equal((await inbox.processSent(sentEml(`Re: Solicitud de cotización ${q.code} – Gala`, 'x', 'X-Cotizador: RLA SAV'))).status, 'ignored');
+  assert.equal((await inbox.processSent(sentEml(`Solicitud de cotización ${q.code} – Gala`, 'Le solicitamos'))).status, 'ignored');
+  // 3) the supplier lowers the price: the registered price follows the latest offer
+  await inbox.processRaw(eml({ from: 'Rosa <rosa@negocia.cl>', subject: `Re: Solicitud de cotización ${q.code} – Gala`, body: 'Ok, lo dejamos en $820.000 + IVA' }), { ownAddress: own });
+  let full = (await call(`/quotes/${q.id}`)).data;
+  assert.deepEqual(full.replies.map((x) => x.direction), ['entrante', 'saliente', 'entrante']);
+  assert.equal(full.suppliers[0].price, '$820.000 + IVA');
+  // 4) preview with an adjusted value and a message, then accept
+  const pv = (await call(`/quotes/${q.id}/preview/${s.id}?kind=aprobacion&price=${encodeURIComponent('$810.000 + IVA')}&message=${encodeURIComponent('Despacho el 17/12')}`)).data;
+  assert.match(pv.html, /\$810\.000 \+ IVA/);
+  assert.match(pv.html, /Despacho el 17\/12/);
+  const aw = await call(`/quotes/${q.id}/award`, 'POST', { supplier_id: s.id, send_whatsapp: false, final_price: '$810.000 + IVA', message: 'Despacho el 17/12' });
+  assert.equal(aw.status, 200);
+  full = (await call(`/quotes/${q.id}`)).data;
+  assert.equal(full.suppliers[0].price, '$810.000 + IVA');
+});
+
+test('textos nuevos y pie de firma propio', () => {
+  const msg = require('../src/messaging');
+  const q = { code: 'COT-0099', event_name: 'X', items: [{ type: 'Audio', quantity: 1 }], created_by_name: 'José', created_by_signature: 'José Landaeta\nJefe de Producción\nRLA' };
+  const sup = { company: 'A' };
+  assert.match(msg.TEMPLATES.cancelacion(q, sup).text, /cancelada por decisión interna de la compañía\. De igual forma, muchas gracias/);
+  assert.match(msg.TEMPLATES.rechazo(q, sup).text, /se ha decidido no avanzar con esta propuesta\. Agradecemos mucho su disposición/);
+  assert.match(msg.TEMPLATES.solicitud(q, sup).text, /Saludos cordiales,\nJosé Landaeta\nJefe de Producción\nRLA$/);
+  assert.match(msg.TEMPLATES.solicitud(q, sup).html, /José Landaeta<br>Jefe de Producción<br>RLA/);
+});

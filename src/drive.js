@@ -85,7 +85,7 @@ function snapshot() {
     Respuestas: [
       ['Recibido', 'Estado', 'Cotización', 'Proveedor', 'De', 'Asunto', 'Precio detectado', 'Adjuntos', 'Texto'],
       ...replies.map((r) => [
-        fmtUtc(r.received_at), STATUS[r.state] || r.state || '', r.code || '', r.company || '', r.from_addr || '', r.subject || '',
+        fmtUtc(r.received_at), r.direction === 'saliente' ? 'Nuestra respuesta' : STATUS[r.state] || r.state || '', r.code || '', r.company || '', r.from_addr || '', r.subject || '',
         r.price_detected || '', (() => { try { return JSON.parse(r.attachments || '[]').map((a) => a.filename || a.name).join('; '); } catch (_) { return ''; } })(),
         String(r.body || '').slice(0, 2000),
       ]),

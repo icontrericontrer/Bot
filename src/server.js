@@ -92,7 +92,7 @@ const parseQuote = (q) =>
 
 const getSupplier = (id) => parseSupplier(db.prepare('SELECT * FROM suppliers WHERE id = ?').get(id));
 
-const QUOTE_USERS = `cu.name AS created_by_name, cu.email AS created_by_email, cu.phone AS created_by_phone, xu.name AS closed_by_name`;
+const QUOTE_USERS = `cu.name AS created_by_name, cu.email AS created_by_email, cu.phone AS created_by_phone, cu.signature AS created_by_signature, xu.name AS closed_by_name`;
 const QUOTE_USERS_JOIN = 'LEFT JOIN users cu ON cu.id = q.created_by LEFT JOIN users xu ON xu.id = q.closed_by';
 
 function getQuote(id) {
@@ -110,7 +110,7 @@ function getQuote(id) {
     .prepare('SELECT * FROM messages WHERE quote_id = ? ORDER BY id DESC')
     .all(id);
   q.replies = db
-    .prepare("SELECT r.*, s.company FROM replies r LEFT JOIN suppliers s ON s.id = r.supplier_id WHERE r.quote_id = ? AND r.state = 'asignada' ORDER BY r.received_at DESC")
+    .prepare("SELECT r.*, s.company FROM replies r LEFT JOIN suppliers s ON s.id = r.supplier_id WHERE r.quote_id = ? AND r.state = 'asignada' ORDER BY r.received_at ASC")
     .all(id)
     .map((r) => ({ ...r, attachments: JSON.parse(r.attachments || '[]') }));
   return q;
@@ -132,8 +132,8 @@ function bad(message, status = 400) {
 }
 
 /** Send a message of `kind` to one supplier through the chosen channels, logging each attempt. */
-async function notify(quote, supplier, kind, channels = { email: true, whatsapp: true }) {
-  const qs = quote.suppliers?.find((s) => s.supplier_id === supplier.id);
+async function notify(quote, supplier, kind, channels = { email: true, whatsapp: true }, extra = {}) {
+  const qs = { ...quote.suppliers?.find((s) => s.supplier_id === supplier.id), ...extra };
   const tpl = msg.TEMPLATES[kind](quote, supplier, qs);
   // quotes created by a "cotizador" with a connected mailbox are sent from that mailbox
   const account = mail.accountFor(quote.created_by);
@@ -373,8 +373,11 @@ app.post('/api/quotes/:id/award', asyncH(async (req, res) => {
   if (!q.suppliers.some((s) => s.supplier_id === winnerId)) throw bad('El proveedor elegido no está en esta cotización');
   const notifyOthers = req.body?.notify_others !== false;
   const channels = { email: req.body?.send_email !== false, whatsapp: req.body?.send_whatsapp !== false };
+  const finalPrice = req.body?.final_price != null ? String(req.body.final_price).trim() : null;
+  const finalMessage = String(req.body?.message || '').trim().slice(0, 2000);
 
   tx(() => {
+    if (finalPrice !== null) db.prepare('UPDATE quote_suppliers SET price = ? WHERE quote_id = ? AND supplier_id = ?').run(finalPrice, q.id, winnerId);
     db.prepare("UPDATE quotes SET status='adjudicada', awarded_supplier_id=?, closed_at=datetime('now'), closed_by=? WHERE id=?").run(winnerId, req.user?.id || null, q.id);
     db.prepare("UPDATE quote_suppliers SET status = CASE WHEN supplier_id = ? THEN 'ganadora' ELSE 'no_seleccionada' END WHERE quote_id = ?").run(winnerId, q.id);
   });
@@ -383,7 +386,7 @@ app.post('/api/quotes/:id/award', asyncH(async (req, res) => {
   const results = [];
   for (const row of updated.suppliers) {
     const s = getSupplier(row.supplier_id);
-    if (row.supplier_id === winnerId) results.push({ company: s.company, kind: 'aprobacion', ...(await notify(updated, s, 'aprobacion', channels)) });
+    if (row.supplier_id === winnerId) results.push({ company: s.company, kind: 'aprobacion', ...(await notify(updated, s, 'aprobacion', channels, { final_message: finalMessage })) });
     else if (notifyOthers) results.push({ company: s.company, kind: 'rechazo', ...(await notify(updated, s, 'rechazo', channels)) });
   }
   res.json({ quote: getQuote(q.id), results });
@@ -422,6 +425,20 @@ app.post('/api/quotes/:id/resend', asyncH(async (req, res) => {
 }));
 
 /** Text to send by hand via wa.me while WhatsApp Business isn't connected. */
+/** Preview of an email before sending it (e.g. the approval with the final value). */
+app.get('/api/quotes/:id/preview/:sid', (req, res) => {
+  const q = getQuote(req.params.id);
+  const s = getSupplier(req.params.sid);
+  if (!q || !s) return res.status(404).json({ error: 'No encontrado' });
+  const kind = msg.TEMPLATES[req.query.kind] ? req.query.kind : 'aprobacion';
+  const qs = { ...q.suppliers.find((r) => r.supplier_id === s.id) };
+  if (req.query.price != null) qs.price = String(req.query.price);
+  if (req.query.message) qs.final_message = String(req.query.message).slice(0, 2000);
+  const { subject, html, text } = msg.TEMPLATES[kind](q, s, qs);
+  const account = mail.accountFor(q.created_by);
+  res.json({ subject, html, text, to: s.email || '', from: account ? account.email : process.env.MAIL_FROM || process.env.SMTP_USER || '' });
+});
+
 app.get('/api/quotes/:id/whatsapp/:sid', (req, res) => {
   const q = getQuote(req.params.id);
   const s = getSupplier(req.params.sid);
