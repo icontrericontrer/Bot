@@ -161,9 +161,19 @@ async function connect(user, body) {
 }
 
 function friendly(e, what) {
-  const t = `${e.message || ''} ${e.response || ''} ${e.responseText || ''}`;
+  const t = `${e.message || ''} ${e.response || ''} ${e.responseText || ''} ${e.serverResponseCode || ''}`;
+  const see = ' Abre "¿Problemas? Casos comunes" más abajo.';
+  if (/5\.7\.9|Application-specific password required|InvalidSecondFactor/i.test(t)) {
+    return `Google pide una contraseña de aplicación: pegaste tu contraseña normal. Crea una en myaccount.google.com/apppasswords (requiere verificación en 2 pasos).${see}`;
+  }
+  if (/SmtpClientAuthentication is disabled|5\.7\.139|basic auth/i.test(t)) {
+    return `Microsoft tiene desactivado el envío con contraseña (SMTP autenticado) para este buzón. Lo debe habilitar el administrador de Microsoft 365.${see}`;
+  }
+  if (what === 'leer' && /IMAP.*(disabled|not enabled)|ALERT.*IMAP|Web login required/i.test(t)) {
+    return `Enviar funciona, pero el acceso IMAP (leer) está desactivado en esta cuenta. Pídele al administrador del correo que lo active, o desmarca "Leer respuestas de este correo".${see}`;
+  }
   if (/auth|credentials|password|535|534|login|AUTHENTICATIONFAILED|Invalid/i.test(t)) {
-    return `El correo rechazó la contraseña al intentar ${what}. Usa una "contraseña de aplicación" (no tu contraseña normal) y revisa que el correo esté bien escrito.`;
+    return `El correo rechazó la contraseña al intentar ${what}. Usa una "contraseña de aplicación" (no tu contraseña normal), creada con este mismo correo, y revisa que esté bien copiada.${see}`;
   }
   if (/ENOTFOUND|ECONNREFUSED|ETIMEDOUT|timeout/i.test(t)) return `No se pudo conectar al servidor para ${what} (${e.code || 'sin respuesta'}). Revisa los datos del servidor.`;
   return `No se pudo ${what} correos: ${e.message}`;

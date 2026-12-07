@@ -361,3 +361,16 @@ body.auth-mode { padding-bottom: 24px; }
 body.ro .tabbar { grid-template-columns: repeat(3, 1fr); }
 body.ro .tabbar a[data-tab=nueva], body.ro .menu a.primary, body.ro #addSup, body.ro .excel-card, body.ro #delQuote,
 body.ro .assignReply, body.ro .resp, body.ro #supInfoEdit { display: none !important; }
+
+/* connect-my-mail help */
+.notice.bad { background: var(--bad-soft, #fdecec); color: var(--bad); }
+#ml_help { color: var(--text); background: var(--primary-soft); line-height: 1.45; }
+#ml_help ol { margin: 6px 0 4px; padding-left: 20px; }
+#ml_help li { margin-bottom: 4px; }
+#ml_help a { color: var(--primary); font-weight: 600; }
+.mail-faq { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
+.mail-faq summary { cursor: pointer; font-weight: 700; color: var(--primary); }
+.mail-faq .faq-item { background: var(--card); border-radius: 8px; padding: 8px 10px; margin-top: 8px; }
+.mail-faq .faq-item p { margin: 4px 0 0; color: var(--muted); }
+.notice.ok-soft { background: var(--ok-soft); color: var(--ok); }
+.notice code { background: rgba(127,127,127,.15); padding: 0 4px; border-radius: 4px; word-break: break-all; }

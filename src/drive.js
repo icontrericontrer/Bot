@@ -165,7 +165,10 @@ function exportFor(since) {
   const sheets = snapshot();
   const hash = hashOf(sheets);
   const base = { ok: true, hash, folder: process.env.DRIVE_FOLDER || 'Cotizaciones', file: process.env.DRIVE_FILE || 'Cotizaciones RLA SAV' };
-  if (since && since === hash) return { ...base, unchanged: true };
+  const force = getSetting('drive_force') === '1';
+  setSetting('drive_pull', new Date().toISOString());
+  if (since && since === hash && !force) return { ...base, unchanged: true };
+  if (force) setSetting('drive_force', '');
   return { ...base, sheets, updated: fmtUtc(new Date().toISOString()) };
 }
 
@@ -181,6 +184,26 @@ function ack({ hash, url, error }) {
   setSetting('drive_last', JSON.stringify({ at: new Date().toISOString(), ok: true, url: url || prev.url || '', mode: 'pull' }));
 }
 
+/** Pull mode: someone called /drive-export with a wrong token (usually TOKEN in the script ≠ DRIVE_WEBHOOK_TOKEN). */
+function badToken() {
+  setSetting('drive_bad_token', new Date().toISOString());
+}
+/** Next pull rewrites the whole sheet even if nothing changed (e.g. the sheet was deleted or edited by hand). */
+function forceRewrite() {
+  setSetting('drive_force', '1');
+}
+/** What the app knows about the Google script, for the diagnosis shown in the app. */
+function status() {
+  return {
+    configured: !!driveMode(),
+    mode: driveMode(),
+    last: lastSync(),
+    lastPull: getSetting('drive_pull') || null,
+    badTokenAt: getSetting('drive_bad_token') || null,
+    forcePending: getSetting('drive_force') === '1',
+  };
+}
+
 function lastSync() {
   try { return JSON.parse(getSetting('drive_last') || '{}'); } catch (_) { return {}; }
 }
@@ -190,8 +213,9 @@ function startSync() {
   if (driveMode() === 'pull') {
     // warn the admin if the script stopped asking for data
     setInterval(() => {
-      const l = lastSync();
-      const at = l.at ? new Date(l.at).getTime() : 0;
+      // the script asks every few minutes even when nothing changed (it only confirms when it writes)
+      const pulled = getSetting('drive_pull') || lastSync().at;
+      const at = pulled ? new Date(pulled).getTime() : 0;
       if (at && Date.now() - at > 60 * 60000) {
         require('./alerts').alert('drive-stale', 'El Excel de Google Drive no se actualiza hace más de 1 hora',
           'El script de Google no ha pedido datos. Revisa en script.google.com → Activadores que exista el activador de "sincronizar".',
@@ -208,4 +232,4 @@ function startSync() {
   console.log(`Google Drive: Excel "Cotizaciones" se actualiza con cada cambio (y cada ${minutes} min)`);
 }
 
-module.exports = { snapshot, syncNow, scheduleSync, startSync, lastSync, driveConfigured, driveMode, tokenOk, exportFor, ack };
+module.exports = { snapshot, syncNow, scheduleSync, startSync, lastSync, driveConfigured, driveMode, tokenOk, exportFor, ack, badToken, forceRewrite, status };

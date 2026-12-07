@@ -290,6 +290,7 @@
         <div class="field"><label for="ml_prov">Tipo de correo</label><select id="ml_prov">${Object.entries(presets).map(([k, v]) => `<option value="${k}" ${k === guess ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></div>
         <div class="field"><label for="ml_email">Tu correo</label><input type="email" id="ml_email" value="${esc(me.mail_email || me.email)}" required></div>
         <div class="field"><label for="ml_pass">Contraseña de aplicación</label><input type="password" id="ml_pass" autocomplete="off" placeholder="xxxx xxxx xxxx xxxx" required></div>
+        <div class="notice bad small" id="ml_err" hidden></div>
         <div class="notice info small" id="ml_help"></div>
         <div id="ml_custom" hidden>
           <div class="row"><div class="field"><label for="ml_smtp">Servidor de salida (SMTP)</label><input id="ml_smtp" placeholder="smtp.miempresa.cl"></div>
@@ -301,14 +302,54 @@
         <div class="btn-row" style="margin-top:12px"><button type="button" class="btn" id="mlBack">Volver</button><button type="submit" class="btn primary">Probar y conectar</button></div>
       </form>`,
     (sh) => {
+      const link = (href, text) => `<a href="${href}" target="_blank" rel="noopener">${text}</a>`;
+      const faq = (list) => `<details class="mail-faq"><summary>¿Problemas? Casos comunes y cómo solucionarlos</summary>${list.map(([q, a]) => `<div class="faq-item"><b>${q}</b><p>${a}</p></div>`).join('')}</details>`;
       const HELP = {
-        google: 'Google no permite usar tu contraseña normal. Crea una <b>contraseña de aplicación</b>: entra a <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">myaccount.google.com/apppasswords</a> con tu correo (necesitas tener activada la verificación en 2 pasos), ponle de nombre "Cotizador" y copia las 16 letras aquí.',
-        microsoft: 'Crea una <b>contraseña de aplicación</b> en <a href="https://account.microsoft.com/security" target="_blank" rel="noopener">account.microsoft.com/security</a> (requiere verificación en 2 pasos). En cuentas de empresa, el administrador de Microsoft 365 debe tener habilitado "SMTP autenticado" e IMAP.',
+        google: `<b>Google no acepta tu contraseña normal</b>: necesitas una <b>contraseña de aplicación</b> (16 letras, se crea una sola vez).
+          <ol>
+            <li>Activa la <b>verificación en 2 pasos</b> si no la tienes: ${link('https://myaccount.google.com/signinoptions/two-step-verification', 'myaccount.google.com → Verificación en 2 pasos')} → <i>Activar</i> (te pedirá tu celular).</li>
+            <li>Entra a ${link('https://myaccount.google.com/apppasswords', 'myaccount.google.com/apppasswords')} con <b>este mismo correo</b>.</li>
+            <li>Escribe de nombre <i>Cotizador</i> → <i>Crear</i>. Copia las 16 letras (con o sin espacios) y pégalas aquí.</li>
+          </ol>`,
+        microsoft: `Necesitas una <b>contraseña de aplicación</b>:
+          <ol>
+            <li>Activa la verificación en 2 pasos en ${link('https://account.microsoft.com/security', 'account.microsoft.com/security')} (cuentas de empresa: ${link('https://mysignins.microsoft.com/security-info', 'mysignins.microsoft.com')}).</li>
+            <li>En esa misma página: <i>Contraseñas de aplicación</i> → <i>Crear</i>, y pégala aquí.</li>
+          </ol>
+          ⚠️ Microsoft está eliminando el acceso con contraseña a sus correos; si te da error aunque la contraseña esté bien, revisa los casos de abajo.`,
         otro: 'Pide a quien administra tu correo los datos del servidor de salida (SMTP) y de entrada (IMAP). Usa una contraseña de aplicación si tu proveedor la ofrece.',
+      };
+      const FAQ = {
+        google: [
+          ['No me aparece la opción "Contraseñas de aplicación" o dice "La configuración que buscas no está disponible para tu cuenta"',
+            'Casi siempre es porque <b>no tienes activada la verificación en 2 pasos</b>. Actívala (paso 1), espera un minuto y vuelve a entrar a myaccount.google.com/apppasswords. Si ya la tienes activa, mira los casos siguientes.'],
+          ['No me deja activar la verificación en 2 pasos (correo de empresa, ej. @rla-latam.com)',
+            'En correos de empresa, el administrador de Google Workspace debe permitirla: <i>admin.google.com → Seguridad → Autenticación → Verificación en 2 pasos → "Permitir que los usuarios activen la verificación en 2 pasos"</i>. Pídeselo y luego vuelve al paso 1.'],
+          ['Tengo la verificación en 2 pasos, pero igual no aparecen las contraseñas de aplicación',
+            'Pasa si tu cuenta usa <b>solo llaves de seguridad</b> o el <b>Programa de Protección Avanzada</b>, o si tu empresa bloquea las contraseñas de aplicación. En una cuenta de empresa, pide al administrador de Workspace que lo revise. Mientras tanto puedes seguir usando la app sin conectar tu correo: tus cotizaciones saldrán desde la casilla de la empresa, firmadas con tu nombre.'],
+          ['Dice "El correo rechazó la contraseña"',
+            '• Pegaste tu contraseña normal en vez de la de aplicación.<br>• La contraseña de aplicación se creó con <b>otra cuenta de Google</b> (revisa arriba a la derecha en myaccount.google.com que sea este mismo correo).<br>• Se copió mal: bórrala en apppasswords, crea una nueva y pégala otra vez.'],
+          ['Dice que no pudo <b>leer</b> correos (pero enviar sí funciona)',
+            'En correos de empresa, el administrador puede tener IMAP desactivado: <i>admin.google.com → Apps → Google Workspace → Gmail → Acceso de usuarios finales → Acceso POP e IMAP</i>. Mientras tanto, desmarca <i>Leer respuestas de este correo</i>: igual podrás enviar, y anotas los precios a mano.'],
+          ['Funcionaba y ahora aparece ⚠️ error en mi correo',
+            'Si cambiaste la contraseña de tu cuenta de Google o borraste la contraseña de aplicación, Google la anula. Crea una nueva y vuelve a conectar aquí. Mientras tanto, tus cotizaciones salen desde la casilla de la empresa.'],
+        ],
+        microsoft: [
+          ['No aparece "Contraseñas de aplicación"',
+            'Primero activa la verificación en 2 pasos. En cuentas de empresa, el administrador de Microsoft 365 debe permitir las contraseñas de aplicación (MFA por usuario); si no lo permite, no se puede conectar con contraseña.'],
+          ['Dice "SmtpClientAuthentication is disabled" o "Authentication unsuccessful"',
+            'El administrador de Microsoft 365 debe habilitar <i>SMTP autenticado</i> para tu buzón (centro de administración → Usuarios → tu usuario → Correo → Administrar aplicaciones de correo electrónico). Si Microsoft ya no lo permite en tu cuenta, usa la app sin conectar tu correo.'],
+          ['Correo personal @outlook.com / @hotmail.com da error de contraseña aunque esté bien',
+            'Microsoft dejó de aceptar contraseñas para estas cuentas en aplicaciones externas. Usa la app sin conectar tu correo (salen desde la casilla de la empresa con tu nombre) o conecta un correo de Google.'],
+        ],
+        otro: [
+          ['Dice que no se pudo conectar al servidor', 'Revisa el nombre del servidor y el puerto (normalmente 465 o 587 para enviar y 993 para leer).'],
+          ['Dice que rechazó la contraseña', 'Revisa si tu proveedor exige una contraseña de aplicación en vez de la normal.'],
+        ],
       };
       const sync = () => {
         const p = $('#ml_prov', sh).value;
-        $('#ml_help', sh).innerHTML = HELP[p];
+        $('#ml_help', sh).innerHTML = HELP[p] + faq(FAQ[p]);
         $('#ml_custom', sh).hidden = p !== 'otro';
       };
       sync();
@@ -330,6 +371,11 @@
           if (!location.hash || location.hash === '#/') renderHome();
         } catch (err) {
           toast(err.message, true);
+          // show the error next to the help, with the common cases opened
+          $('#ml_err', sh).hidden = false;
+          $('#ml_err', sh).textContent = '⚠️ ' + err.message;
+          const d = $('.mail-faq', sh);
+          if (d) d.open = true;
           btn.disabled = false; btn.textContent = 'Probar y conectar';
         }
       });
@@ -1057,17 +1103,48 @@
   async function driveSheet() {
     const d = await api('/drive').catch(() => ({ configured: false, last: {} }));
     const last = d.last || {};
+    const mins = (iso) => (iso ? Math.round((Date.now() - new Date(iso).getTime()) / 60000) : null);
+    const ago = (iso) => { const m = mins(iso); return m < 1 ? 'recién' : m < 60 ? `hace ${m} min` : m < 2880 ? `hace ${Math.round(m / 60)} h` : `hace ${Math.round(m / 1440)} días`; };
+    const howNow = `<b>Para actualizar al tiro:</b> entra a <a href="https://script.google.com" target="_blank" rel="noopener">script.google.com</a> con la cuenta donde instalaste el script → abre el proyecto → arriba elige la función <b>sincronizar</b> → <b>▶ Ejecutar</b>. Abajo, en "Registro de ejecución", debe decir <i>Actualizado</i> o <i>Sin cambios</i>; si sale un error en rojo, ese es el problema.`;
+    let diag = '';
+    if (d.mode === 'pull') {
+      const pullM = mins(d.lastPull);
+      const badRecent = d.badTokenAt && (!d.lastPull || new Date(d.badTokenAt) > new Date(d.lastPull)) && mins(d.badTokenAt) < 1440;
+      if (badRecent) {
+        diag = `<div class="notice bad small">🔑 <b>El script de Google sí está preguntando, pero con una clave distinta</b> (${ago(d.badTokenAt)}).<br>En el script, la línea <code>const TOKEN = '…'</code> debe ser <b>exactamente igual</b> a la variable <code>DRIVE_WEBHOOK_TOKEN</code> de Render (sin espacios extra). Corrígela, guarda (💾) y ejecuta <b>sincronizar</b>.</div>`;
+      } else if (!d.lastPull) {
+        diag = `<div class="notice bad small">📭 <b>El script de Google todavía no le ha pedido datos a la app.</b> Causas posibles:
+          <ol style="margin:6px 0 0;padding-left:18px">
+            <li><b>Falta el activador automático:</b> en el script, elige la función <b>instalar</b> → ▶ Ejecutar (una sola vez). En el menú izquierdo ⏰ <i>Activadores</i> debe aparecer "sincronizar – cada 5 minutos".</li>
+            <li><b>APP_URL mal escrita</b> (línea 15): debe ser <code>${esc(location.origin)}</code></li>
+            <li>Lo instalaste hace menos de 5 minutos, o la app se acaba de actualizar: espera 5 minutos y vuelve a abrir esta pantalla.</li>
+          </ol></div>`;
+      } else if (pullM > 30) {
+        diag = `<div class="notice bad small">⏸️ <b>El script de Google dejó de preguntar</b> (última vez ${ago(d.lastPull)}).<br>Revisa en script.google.com → ⏰ <i>Activadores</i> que siga el de "sincronizar" (Google lo desactiva si falla muchas veces seguidas; te llega un correo de Google con el error). Si no está, ejecuta <b>instalar</b> otra vez. Mira también ☰ <i>Ejecuciones</i> para ver el error.</div>`;
+      } else if (last.at && !last.ok) {
+        diag = `<div class="notice bad small">⚠️ <b>El script pide los datos pero no pudo escribir la hoja:</b> ${esc(last.error || '')}<br>Ejecuta <b>instalar</b> otra vez y acepta todos los permisos que pida Google (Drive y Hojas de cálculo).</div>`;
+      } else {
+        diag = `<div class="notice ok-soft small">✅ <b>Funcionando.</b> Google preguntó por cambios ${ago(d.lastPull)}${last.at ? `; la hoja se escribió por última vez ${ago(last.at)} (${fmtDate(last.at)})` : ''}. Si no ves cambios recientes, puede que aún no pasen los 5 minutos.</div>`;
+      }
+    }
     openSheet(`
       <h3>📁 Excel en Google Drive</h3>
       ${d.configured ? `
-        <p class="muted small" style="margin-top:-6px">Todas las cotizaciones, proveedores invitados, respuestas y asignaciones se guardan solas en la hoja <b>Cotizaciones RLA SAV</b> de la carpeta <b>Cotizaciones</b>.</p>
-        <p class="small">${last.at ? `Última actualización: <b>${fmtDate(last.at)}</b> ${last.ok ? '✅' : '⚠️ ' + esc(last.error || '')}` : 'Aún no se ha actualizado.'}</p>
-        ${d.mode === 'pull' ? '<p class="muted small">El script de Google revisa cada 5 minutos si hay cambios y actualiza la hoja.</p>' : ''}
+        <p class="muted small" style="margin-top:-6px">Todas las cotizaciones, proveedores invitados, respuestas y asignaciones se guardan solas en la hoja <b>Cotizaciones RLA SAV</b> de la carpeta <b>Cotizaciones</b>${d.mode === 'pull' ? ', cada 5 minutos' : ''}.</p>
+        ${d.mode === 'pull' ? diag : `<p class="small">${last.at ? `Última actualización: <b>${fmtDate(last.at)}</b> ${last.ok ? '✅' : '⚠️ ' + esc(last.error || '')}` : 'Aún no se ha actualizado.'}</p>`}
+        ${d.mode === 'pull' ? `<p class="small">${howNow}</p>
+          ${isAdmin() ? `<details class="small" style="margin-bottom:10px"><summary><b>¿Borraste, moviste o editaste la hoja a mano?</b></summary>
+            <p>El script solo escribe cuando hay cambios. Pulsa <b>Reescribir hoja completa</b> y en la próxima pasada (o al ejecutar <i>sincronizar</i>) se vuelve a crear/escribir entera.${d.forcePending ? ' <b>✔ Ya está pedido.</b>' : ''}</p>
+            <button class="btn small" id="driveRewrite">Reescribir hoja completa</button></details>` : ''}` : ''}
         <div class="btn-row">${last.url ? `<a class="btn" href="${esc(last.url)}" target="_blank" rel="noopener">Abrir en Drive</a>` : ''}${d.mode === 'push' ? '<button class="btn primary" id="driveNow">Actualizar ahora</button>' : '<button class="btn primary" id="driveClose">Cerrar</button>'}</div>`
       : `<p class="small">Aún no está conectado. Hay que instalar un pequeño script en tu Google Drive (5 minutos): ver la sección <b>“Excel en Google Drive”</b> del README.</p>
          <div class="btn-row"><button class="btn primary" id="driveClose">Entendido</button></div>`}`,
     (sh) => {
       $('#driveClose', sh)?.addEventListener('click', closeSheet);
+      $('#driveRewrite', sh)?.addEventListener('click', async () => {
+        try { await api('/drive/rewrite', { method: 'POST' }); toast('✓ Pedido: la hoja se reescribirá en la próxima pasada (máx. 5 min)'); driveSheet(); }
+        catch (err) { toast(err.message, true); }
+      });
       $('#driveNow', sh)?.addEventListener('click', async (e) => {
         e.target.disabled = true; e.target.textContent = 'Actualizando…';
         try { await api('/drive/sync', { method: 'POST' }); toast('✓ Excel actualizado en Drive'); driveSheet(); }

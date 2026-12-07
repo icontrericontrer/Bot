@@ -84,6 +84,15 @@ test('modo pull: el script de Google pide los datos con su clave', async () => {
   assert.ok(r1.ok && r1.sheets.Cotizaciones.length >= 2 && r1.hash);
   const r2 = await (await fetch(`${base}/drive-export?token=clave-pull&since=${r1.hash}`)).json();
   assert.ok(r2.unchanged && !r2.sheets);
+  // diagnosis: the app knows the script asked, and that a wrong key was used before
+  const st = drive.status();
+  assert.ok(st.lastPull && st.badTokenAt);
+  // "Reescribir hoja completa": the next pull sends everything even without changes, only once
+  drive.forceRewrite();
+  const r3 = await (await fetch(`${base}/drive-export?token=clave-pull&since=${r1.hash}`)).json();
+  assert.ok(!r3.unchanged && r3.sheets);
+  const r4 = await (await fetch(`${base}/drive-export?token=clave-pull&since=${r1.hash}`)).json();
+  assert.ok(r4.unchanged);
 
   const ack = await fetch(base + '/drive-export/ack', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: 'clave-pull', hash: r1.hash, url: 'https://docs.google.com/spreadsheets/d/y' }) });
   assert.equal(ack.status, 200);
