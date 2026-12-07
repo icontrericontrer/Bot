@@ -137,7 +137,12 @@ async function notify(quote, supplier, kind, channels = { email: true, whatsapp:
   const tpl = msg.TEMPLATES[kind](quote, supplier, qs);
   // quotes created by a "cotizador" with a connected mailbox are sent from that mailbox
   const account = mail.accountFor(quote.created_by);
-  tpl.bcc = account ? '' : quote.created_by_email || ''; // otherwise the person who made the quote gets a copy
+  // Hidden copy to the person who made the quote: only for the request, and only when it doesn't go out from their own
+  // mailbox. Approval / thank-you / cancellation go ONLY to their supplier.
+  const creatorCopy = kind === 'solicitud' && !account ? quote.created_by_email || '' : '';
+  tpl.bcc = creatorCopy;
+  // a supplier of this quote must never get (as a hidden copy) the email meant for another supplier
+  tpl.exclude = (quote.suppliers || []).map((s) => String(s.email || '').toLowerCase()).filter(Boolean);
   const log = db.prepare(
     'INSERT INTO messages (quote_id, supplier_id, channel, kind, recipient, subject, status, error) VALUES (?,?,?,?,?,?,?,?)'
   );
@@ -152,7 +157,7 @@ async function notify(quote, supplier, kind, channels = { email: true, whatsapp:
         `${quote.code} – ${tpl.subject}\nPara: ${supplier.email}\nError: ${r.error}\n\nSe envió desde la casilla de la empresa. ` +
         'El usuario puede volver a conectar su correo en Inicio → Mi cuenta → Mi correo.', { level: 'warning', throttleMinutes: 120 }).catch(() => {});
       const personalError = r.error;
-      r = await msg.sendEmail(supplier.email, { ...tpl, bcc: quote.created_by_email || '' });
+      r = await msg.sendEmail(supplier.email, { ...tpl, bcc: kind === 'solicitud' ? quote.created_by_email || '' : '' });
       if (r.status !== 'error') r.error = `No salió desde ${account.email} (${personalError.slice(0, 120)}); se envió desde la casilla de la empresa`;
     }
     log.run(quote.id, supplier.id, 'email', kind, supplier.email || '', tpl.subject, r.status, r.error || null);

@@ -207,14 +207,18 @@ function accountTransport(acc) {
 }
 
 const APP_HEADERS = { 'X-Cotizador': 'RLA SAV' };
-async function sendEmail(to, { subject, html, text, isAlert = false, bcc = '', account = null }) {
+async function sendEmail(to, { subject, html, text, isAlert = false, bcc = '', account = null, exclude = [] }) {
   if (!to) return { status: 'omitido', error: 'Proveedor sin email' };
+  // hidden copies: never to the recipient itself nor to an excluded address (another supplier of the same quote)
+  const skip = new Set([String(to).toLowerCase(), ...exclude.map((e) => String(e).toLowerCase())]);
+  const bccList = isAlert ? '' : [...new Set([process.env.MAIL_BCC, bcc].filter(Boolean).map((x) => x.trim().toLowerCase()))]
+    .filter((x) => !skip.has(x)).join(', ');
   if (account) {
     // personal mailbox of the user who created the quote
     try {
       await accountTransport(account).sendMail({
         from: { name: account.name, address: account.email }, to, subject, html, text, headers: APP_HEADERS,
-        bcc: [...new Set([process.env.MAIL_BCC, bcc].filter(Boolean))].join(', ') || undefined,
+        bcc: bccList || undefined,
       });
       return { status: 'enviado', from: account.email };
     } catch (e) {
@@ -230,8 +234,7 @@ async function sendEmail(to, { subject, html, text, isAlert = false, bcc = '', a
     await t.sendMail({
       from: process.env.MAIL_FROM || process.env.SMTP_USER,
       to,
-      bcc: isAlert ? undefined : [...new Set([process.env.MAIL_BCC, bcc].filter(Boolean).map((x) => x.toLowerCase()))]
-        .filter((x) => x !== String(to).toLowerCase()).join(', ') || undefined,
+      bcc: bccList || undefined,
       subject,
       html,
       text,
