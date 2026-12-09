@@ -49,14 +49,18 @@ function itemsFor(quote, supplier) {
 
 function detailRows(quote) {
   const rows = [];
+  if (quote.ot_number) rows.push(['N° OT', quote.ot_number]);
   if (quote.event_name) rows.push(['Evento', quote.event_name]);
   if (quote.address) rows.push(['Dirección del evento', quote.address]);
-  if (quote.needed_date) rows.push(['Fecha requerida', fmtDate(quote.needed_date)]);
-  if (quote.entry_at) rows.push(['Entrada / montaje', fmtDate(quote.entry_at)]);
-  if (quote.exit_at) rows.push(['Salida / desmontaje', fmtDate(quote.exit_at)]);
+  const modern = quote.start_at || quote.end_at;
+  if (!modern && quote.needed_date) rows.push(['Fecha requerida', fmtDate(quote.needed_date)]);
+  if (quote.entry_at) rows.push(['Montaje', fmtDate(quote.entry_at)]);
+  if (quote.start_at) rows.push(['Inicio del evento', fmtDate(quote.start_at)]);
+  if (quote.end_at) rows.push(['Término del evento', fmtDate(quote.end_at)]);
+  if (!modern && quote.exit_at) rows.push(['Salida / desmontaje', fmtDate(quote.exit_at)]);
   const log = [];
-  if (quote.logistics_delivery) log.push('Ida (llevar el equipo para la entrada)');
-  if (quote.logistics_pickup) log.push('Vuelta (retirar el equipo a la salida)');
+  if (quote.logistics_delivery) log.push('Ida (llevar el equipo para el montaje)');
+  if (quote.logistics_pickup) log.push('Vuelta (retirar el equipo al término del evento)');
   rows.push(['Logística requerida', log.length ? log.join(' · ') : 'No (sin transporte)']);
   if (quote.notes) rows.push(['Observaciones', quote.notes]);
   return rows;

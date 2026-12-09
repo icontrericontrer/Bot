@@ -64,12 +64,12 @@ function snapshot() {
 
   return {
     Cotizaciones: [
-      ['Código', 'Estado', 'Enviada', 'Evento', 'Dirección', 'Equipos', 'Fecha requerida', 'Entrada / montaje', 'Salida / desmontaje',
+      ['Código', 'N° OT', 'Estado', 'Enviada', 'Evento', 'Dirección', 'Equipos', 'Montaje', 'Inicio del evento', 'Término del evento',
         'Logística', 'Proveedores invitados', 'Respondieron', 'Adjudicada a', 'Precio adjudicado', 'Cerrada', 'Observaciones',
         'Creada por', 'Cerrada por'],
       ...quotes.map((q) => [
-        q.code, STATUS[q.status] || q.status, fmtUtc(q.created_at), q.event_name || '', q.address || '', items(q.items),
-        q.needed_date || '', fmtLocal(q.entry_at), fmtLocal(q.exit_at),
+        q.code, q.ot_number || '', STATUS[q.status] || q.status, fmtUtc(q.created_at), q.event_name || '', q.address || '', items(q.items),
+        fmtLocal(q.entry_at), fmtLocal(q.start_at) || q.needed_date || '', fmtLocal(q.end_at) || fmtLocal(q.exit_at),
         [q.logistics_delivery && 'Ida', q.logistics_pickup && 'Vuelta'].filter(Boolean).join(' + ') || 'No',
         q.invited, q.responded, q.awarded_company || '', q.awarded_price || '', fmtUtc(q.closed_at), q.notes || '',
         q.created_by_name || '', q.closed_by_name || '',

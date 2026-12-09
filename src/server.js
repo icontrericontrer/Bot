@@ -324,14 +324,17 @@ async function createAndSendQuote(b, user) {
   const id = tx(() => {
     const r = db
       .prepare(
-        `INSERT INTO quotes (event_name, address, needed_date, entry_at, exit_at, logistics_delivery, delivery_at,
-          logistics_pickup, pickup_at, notes, items, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
+        `INSERT INTO quotes (event_name, address, needed_date, entry_at, exit_at, start_at, end_at, ot_number, logistics_delivery, delivery_at,
+          logistics_pickup, pickup_at, notes, items, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
       )
       .run(
-        String(b.event_name || ''), String(b.address || ''), b.needed_date || null, b.entry_at || null, b.exit_at || null,
-        // logistics: only yes/no; the times are the entry/exit times of the event
+        // three times: montaje (entry_at), inicio del evento (start_at), término del evento (end_at).
+        // needed_date is kept (= day the event starts) for the panel and older screens.
+        String(b.event_name || ''), String(b.address || ''), b.needed_date || String(b.start_at || '').slice(0, 10) || null,
+        b.entry_at || null, b.exit_at || null, b.start_at || null, b.end_at || null, String(b.ot_number || '').trim() || null,
+        // logistics: only yes/no; ida = for the montaje, vuelta = when the event ends
         b.logistics_delivery ? 1 : 0, b.logistics_delivery ? b.entry_at || null : null,
-        b.logistics_pickup ? 1 : 0, b.logistics_pickup ? b.exit_at || null : null,
+        b.logistics_pickup ? 1 : 0, b.logistics_pickup ? b.end_at || b.exit_at || null : null,
         String(b.notes || ''), JSON.stringify(items), user?.id || null
       );
     const qid = Number(r.lastInsertRowid);

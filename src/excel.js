@@ -19,7 +19,7 @@ const SUPPLIER_COLS = [
   { key: 'email', header: 'Email', width: 30, note: 'A este correo llegan las solicitudes de cotización.' },
   { key: 'phone', header: 'Teléfono', width: 18, note: 'Con código de país, ej: +56 9 1234 5678' },
   { key: 'whatsapp', header: 'WhatsApp', width: 18, note: 'Con código de país, ej: +56 9 1234 5678' },
-  { key: 'equipment_types', header: 'Tipos de equipo', width: 45, note: 'Separados por coma. Ej: Pantalla LED, Audio / Sonido. Mira la hoja "Tipos de equipo".' },
+  { key: 'equipment_types', header: 'Tipos de equipo', width: 45, note: 'Separados por coma. Ej: Pantalla LED, Audio, Video. Mira la hoja "Tipos de equipo".' },
   { key: 'active', header: 'Activo (Sí/No)', width: 14, note: 'Vacío = Sí. "No" lo oculta al cotizar.' },
 ];
 
@@ -28,13 +28,15 @@ const QUOTE_COLS = [
   { key: 'type', header: 'Tipo de equipo', width: 24, required: true, note: 'Obligatorio. Elige de la lista o escribe uno nuevo.' },
   { key: 'model', header: 'Modelo', width: 18 },
   { key: 'quantity', header: 'Cantidad', width: 10, note: 'Vacío = 1' },
+  { key: 'ot_number', header: 'N° OT', width: 12, note: 'Número de orden de trabajo (opcional).' },
   { key: 'event_name', header: 'Nombre del evento', width: 24, note: 'Datos del evento: basta con llenarlos en la PRIMERA fila de cada cotización.' },
   { key: 'address', header: 'Dirección del evento', width: 34 },
-  { key: 'needed_date', header: 'Fecha requerida', width: 15, date: true, note: 'Formato dd-mm-aaaa' },
-  { key: 'entry_date', header: 'Entrada fecha', width: 14, date: true },
-  { key: 'entry_time', header: 'Entrada hora', width: 12, time: true, note: 'Formato hh:mm (24 h)' },
-  { key: 'exit_date', header: 'Salida fecha', width: 14, date: true },
-  { key: 'exit_time', header: 'Salida hora', width: 12, time: true },
+  { key: 'entry_date', header: 'Montaje fecha', width: 14, date: true, note: 'Formato dd-mm-aaaa' },
+  { key: 'entry_time', header: 'Montaje hora', width: 12, time: true, note: 'Formato hh:mm (24 h)' },
+  { key: 'start_date', header: 'Inicio evento fecha', width: 14, date: true },
+  { key: 'start_time', header: 'Inicio evento hora', width: 12, time: true },
+  { key: 'end_date', header: 'Término evento fecha', width: 14, date: true },
+  { key: 'end_time', header: 'Término evento hora', width: 12, time: true },
   { key: 'delivery', header: 'Logística ida (Sí/No)', width: 14, yesno: true, note: 'Sí = el proveedor lleva el equipo' },
   { key: 'pickup', header: 'Logística vuelta (Sí/No)', width: 14, yesno: true, note: 'Sí = el proveedor retira el equipo' },
   { key: 'notes', header: 'Observaciones', width: 30 },
@@ -320,12 +322,13 @@ async function parseQuotes(buffer, { suppliers, knownTypes }) {
       return !!v;
     };
 
-    const entry_at = dt(date('entry_date', 'Entrada'), time('entry_time', 'Entrada'));
-    const exit_at = dt(date('exit_date', 'Salida'), time('exit_time', 'Salida'));
+    const entry_at = dt(date('entry_date', 'Montaje'), time('entry_time', 'Montaje'));
+    const start_at = dt(date('start_date', 'Inicio del evento'), time('start_time', 'Inicio del evento'));
+    const end_at = dt(date('end_date', 'Término del evento'), time('end_time', 'Término del evento'));
     const logistics_delivery = yn('delivery', 'Logística ida');
     const logistics_pickup = yn('pickup', 'Logística vuelta');
     const delivery_at = logistics_delivery ? entry_at : null;
-    const pickup_at = logistics_pickup ? exit_at : null;
+    const pickup_at = logistics_pickup ? end_at : null;
 
     // suppliers
     const itemTypes = items.map((i) => norm(i.type));
@@ -351,8 +354,9 @@ async function parseQuotes(buffer, { suppliers, knownTypes }) {
       items,
       event_name: cellText(first('event_name')),
       address: cellText(first('address')),
-      needed_date: date('needed_date', 'Fecha requerida'),
-      entry_at, exit_at, logistics_delivery, delivery_at, logistics_pickup, pickup_at,
+      ot_number: cellText(first('ot_number')),
+      needed_date: start_at ? start_at.slice(0, 10) : null,
+      entry_at, start_at, end_at, logistics_delivery, delivery_at, logistics_pickup, pickup_at,
       notes: cellText(first('notes')),
       supplier_ids: chosen.map((s) => s.id),
       supplier_names: chosen.map((s) => s.company),
@@ -373,8 +377,9 @@ async function historyWorkbook(quotes) {
     { key: 'code', header: 'Código', width: 11 }, { key: 'status', header: 'Estado', width: 12 },
     { key: 'created', header: 'Enviada', width: 17 }, { key: 'event_name', header: 'Evento', width: 24 },
     { key: 'address', header: 'Dirección', width: 30 }, { key: 'items', header: 'Equipos', width: 40 },
-    { key: 'needed_date', header: 'Fecha requerida', width: 14 }, { key: 'entry_at', header: 'Entrada', width: 17 },
-    { key: 'exit_at', header: 'Salida', width: 17 }, { key: 'logistics', header: 'Logística', width: 22 },
+    { key: 'ot_number', header: 'N° OT', width: 12 }, { key: 'entry_at', header: 'Montaje', width: 17 },
+    { key: 'start_at', header: 'Inicio del evento', width: 17 }, { key: 'end_at', header: 'Término del evento', width: 17 },
+    { key: 'logistics', header: 'Logística', width: 22 },
     { key: 'suppliers', header: 'Proveedores invitados', width: 40 }, { key: 'awarded', header: 'Adjudicada a', width: 22 },
     { key: 'price', header: 'Precio adjudicado', width: 16 }, { key: 'closed', header: 'Cerrada', width: 17 },
     { key: 'notes', header: 'Observaciones', width: 30 },
@@ -386,7 +391,7 @@ async function historyWorkbook(quotes) {
     ws.addRow({
       code: q.code, status: STATUS[q.status] || q.status, created: q.created_at, event_name: q.event_name, address: q.address,
       items: q.items.map((i) => `${i.quantity} x ${i.type}${i.model ? ' ' + i.model : ''}`).join('; '),
-      needed_date: q.needed_date || '', entry_at: fmt(q.entry_at), exit_at: fmt(q.exit_at),
+      ot_number: q.ot_number || '', entry_at: fmt(q.entry_at), start_at: fmt(q.start_at) || q.needed_date || '', end_at: fmt(q.end_at) || fmt(q.exit_at),
       logistics: [q.logistics_delivery && 'Ida', q.logistics_pickup && 'Vuelta'].filter(Boolean).join(' + ') || 'No',
       suppliers: q.suppliers.map((s) => `${s.company} (${STATUS[s.status] || s.status}${s.price ? ': ' + s.price : ''})`).join('; '),
       awarded: win?.company || '', price: win?.price || '', closed: q.closed_at || '', notes: q.notes,

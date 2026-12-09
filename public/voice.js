@@ -146,17 +146,20 @@
 
   // Keyword -> field. Longest phrases first so "tipo de equipo" wins over "tipo".
   const KEYWORDS = [
-    ['nombre del evento', 'event_name'], ['tipo de equipo', 'type'], ['fecha requerida', 'needed_date'],
-    ['se necesita para', 'needed_date'], ['se necesita el', 'needed_date'], ['fecha de entrada', 'entry_at'],
-    ['fecha de salida', 'exit_at'], ['ida y vuelta', 'both'], ['sin logistica', 'no_logistics'],
+    ['nombre del evento', 'event_name'], ['tipo de equipo', 'type'], ['fecha requerida', 'start_at'],
+    ['inicio del evento', 'start_at'], ['termino del evento', 'end_at'], ['fin del evento', 'end_at'],
+    ['orden de trabajo', 'ot_number'], ['numero de ot', 'ot_number'],
+    ['se necesita para', 'start_at'], ['se necesita el', 'start_at'], ['fecha de entrada', 'entry_at'],
+    ['fecha de montaje', 'entry_at'], ['fecha de salida', 'end_at'], ['ida y vuelta', 'both'], ['sin logistica', 'no_logistics'],
     ['observaciones', 'notes'], ['comentarios', 'notes'], ['notas', 'notes'], ['nota', 'notes'],
     ['proveedores', 'suppliers'], ['proveedor', 'suppliers'], ['enviar a', 'suppliers'],
     ['direccion', 'address'], ['ubicacion', 'address'], ['lugar', 'address'],
     ['montaje', 'entry_at'], ['entrada', 'entry_at'], ['llegada', 'entry_at'],
-    ['desmontaje', 'exit_at'], ['salida', 'exit_at'],
+    ['desmontaje', 'end_at'], ['salida', 'end_at'], ['termino', 'end_at'], ['termina', 'end_at'],
+    ['inicio', 'start_at'], ['comienza', 'start_at'], ['empieza', 'start_at'], ['ot', 'ot_number'],
     ['cantidad', 'quantity'], ['unidades', 'quantity'],
     ['modelo', 'model'], ['equipos', 'type'], ['equipo', 'type'],
-    ['evento', 'event_name'], ['fecha', 'needed_date'],
+    ['evento', 'event_name'], ['fecha', 'start_at'],
     ['entrega', 'delivery'], ['llevar', 'delivery'], ['ida', 'delivery'],
     ['retiro', 'pickup'], ['retirar', 'pickup'], ['vuelta', 'pickup'], ['devolucion', 'pickup'],
   ];
@@ -221,9 +224,10 @@
         case 'event_name': if (seg) out.event_name = cap(seg); break;
         case 'address': if (seg) out.address = cap(seg); break;
         case 'notes': if (seg) out.notes = cap(seg); break;
-        case 'needed_date': { const r = parseDateTime(seg, now); if (r.date) out.needed_date = r.date; break; }
+        case 'start_at': { const v = dt(seg); if (v) out.start_at = v; break; }
         case 'entry_at': { const v = dt(seg); if (v) out.entry_at = v; break; }
-        case 'exit_at': { const v = dt(seg); if (v) out.exit_at = v; break; }
+        case 'end_at': { const v = dt(seg); if (v) out.end_at = v; break; }
+        case 'ot_number': { const m = seg.match(/[A-Za-z0-9][\w-]*/); if (m) out.ot_number = m[0].toUpperCase(); break; }
         case 'delivery': { out.logistics_delivery = true; const v = dt(seg); if (v) out.delivery_at = v; break; }
         case 'pickup': { out.logistics_pickup = true; const v = dt(seg); if (v) out.pickup_at = v; break; }
         case 'both': out.logistics_delivery = true; out.logistics_pickup = true; break;

@@ -70,26 +70,27 @@ test('cotizaciones: plantilla → vista previa → envío', async () => {
   const wb = await download('/excel/cotizaciones/plantilla');
   const ws = wb.getWorksheet('Cotizaciones');
   // fila con fechas reales de Excel
-  put(ws, 2, [1, 'Pantalla LED', 'P3', 4, 'Feria Navidad', 'Av. Providencia 1234', utc(2026, 12, 15), utc(2026, 12, 14), utc(1899, 12, 30, 8, 0),
-    utc(2026, 12, 16), 0.9166666667, 'Sí', 'Sí', 'Acceso lateral', 'todos']);
+  put(ws, 2, [1, 'Pantalla LED', 'P3', 4, 'OT-100', 'Feria Navidad', 'Av. Providencia 1234', utc(2026, 12, 14), utc(1899, 12, 30, 8, 0),
+    utc(2026, 12, 15), '19:00', utc(2026, 12, 16), 0.9166666667, 'Sí', 'Sí', 'Acceso lateral', 'todos']);
   put(ws, 3, [1, 'Generador eléctrico', '100 kVA', 1]);
   // fechas como texto, proveedor por nombre
-  put(ws, 4, [2, 'Generador eléctrico', '', '', 'Concierto', 'Parque', '20/12/2026', '', '', '', '', 'No', 'no', '', 'generadores max']);
+  put(ws, 4, [2, 'Generador eléctrico', '', '', '', 'Concierto', 'Parque', '', '', '20/12/2026', '', '', '', 'No', 'no', '', 'generadores max']);
   // errores
-  put(ws, 5, [3, 'Carpa', '', 2, '', '', '32-13-2026', '', '', '', '', 'quizás', '', '', 'Proveedor Fantasma']);
+  put(ws, 5, [3, 'Carpa', '', 2, '', '', '', '', '', '32-13-2026', '', '', '', 'quizás', '', '', 'Proveedor Fantasma']);
 
   const prev = await upload('/excel/cotizaciones?dry=1', wb);
   assert.equal(prev.status, 200);
   const [q1, q2, q3] = prev.data.quotes;
   assert.equal(q1.items.length, 2);
-  assert.equal(q1.needed_date, '2026-12-15');
+  assert.equal(q1.ot_number, 'OT-100');
   assert.equal(q1.entry_at, '2026-12-14T08:00');
-  assert.equal(q1.exit_at, '2026-12-16T22:00');
-  assert.equal(q1.delivery_at, '2026-12-14T08:00', 'entrega vacía = entrada');
+  assert.equal(q1.start_at, '2026-12-15T19:00');
+  assert.equal(q1.end_at, '2026-12-16T22:00');
+  assert.equal(q1.delivery_at, '2026-12-14T08:00', 'ida = montaje');
   assert.equal(q1.pickup_at, '2026-12-16T22:00');
   assert.deepEqual(q1.supplier_names.sort(), ['Generadores Max', 'Pantallas Sur']);
   assert.equal(q1.errors.length, 0);
-  assert.equal(q2.needed_date, '2026-12-20');
+  assert.equal(q2.start_at, '2026-12-20T09:00');
   assert.deepEqual(q2.supplier_names, ['Generadores Max']);
   assert.ok(!q2.logistics_delivery && !q2.logistics_pickup);
   assert.equal(q3.errors.length, 3, JSON.stringify(q3.errors));

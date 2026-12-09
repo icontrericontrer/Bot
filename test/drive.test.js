@@ -33,7 +33,7 @@ test('sincroniza cotizaciones, proveedores y respuestas con Google Drive', async
   const call = async (p, method = 'GET', body) => (await fetch(base + p, { method, headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) })).json();
 
   const s1 = await call('/suppliers', 'POST', { company: 'Audio Pro', contact: 'Ana', email: 'ana@audiopro.cl', equipment_types: ['Audio / Sonido'] });
-  await call('/quotes', 'POST', { items: [{ type: 'Audio / Sonido', quantity: 20 }], event_name: 'ClaroVTR', entry_at: '2026-12-12T09:30', exit_at: '2026-12-12T22:30', logistics_delivery: true, supplier_ids: [s1.id], send_whatsapp: false });
+  await call('/quotes', 'POST', { items: [{ type: 'Audio / Sonido', quantity: 20 }], event_name: 'ClaroVTR', ot_number: 'OT-77', entry_at: '2026-12-12T09:30', start_at: '2026-12-12T18:00', end_at: '2026-12-12T22:30', logistics_delivery: true, supplier_ids: [s1.id], send_whatsapp: false });
 
   const info = await call(`/suppliers/${s1.id}/info`);
   assert.equal(info.stats.invited, 1);
@@ -44,7 +44,12 @@ test('sincroniza cotizaciones, proveedores y respuestas con Google Drive', async
   const d = received.at(-1);
   assert.equal(d.folder, 'Cotizaciones');
   assert.equal(d.sheets.Cotizaciones[1][0], 'COT-0001');
-  assert.equal(d.sheets.Cotizaciones[1][9], 'Ida');
+  assert.equal(d.sheets.Cotizaciones[0][1], 'N° OT');
+  assert.equal(d.sheets.Cotizaciones[1][1], 'OT-77');
+  assert.equal(d.sheets.Cotizaciones[1][7], '2026-12-12 09:30'); // montaje
+  assert.equal(d.sheets.Cotizaciones[1][8], '2026-12-12 18:00'); // inicio
+  assert.equal(d.sheets.Cotizaciones[1][9], '2026-12-12 22:30'); // término
+  assert.equal(d.sheets.Cotizaciones[1][10], 'Ida');
   assert.equal(d.sheets['Proveedores por cotización'][1][2], 'Audio Pro');
   assert.equal(d.sheets.Proveedores[1][0], 'Audio Pro');
 

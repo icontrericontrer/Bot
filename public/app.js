@@ -520,7 +520,7 @@
   let suppliers = [];
   const newQuoteState = () => ({
     items: [{ type: '', model: '', quantity: 1 }],
-    event_name: '', address: '', needed_date: '', entry_at: '', exit_at: '',
+    event_name: '', address: '', ot_number: '', entry_at: '', start_at: '', end_at: '',
     logistics_delivery: false, delivery_at: '', logistics_pickup: false, pickup_at: '',
     notes: '', supplier_ids: new Set(), send_email: true, send_whatsapp: true,
   });
@@ -587,20 +587,19 @@
             <div class="input-wrap"><input type="text" id="event_name" value="${esc(f.event_name)}" placeholder="Ej: Lanzamiento producto X">${micButton('event_name')}</div></div>
           <div class="field"><label for="address">Dirección del evento</label>
             <div class="input-wrap"><textarea id="address" rows="2" placeholder="Calle, número, comuna/ciudad">${esc(f.address)}</textarea>${micButton('address')}</div></div>
-          <div class="field"><label for="needed_date">Fecha en que se necesita</label><input type="date" id="needed_date" value="${esc(f.needed_date)}"></div>
-          <div class="row dt">
-            <div class="field"><label for="entry_at">Entrada (fecha y hora)</label><input type="datetime-local" id="entry_at" value="${esc(f.entry_at)}"></div>
-            <div class="field"><label for="exit_at">Salida (fecha y hora)</label><input type="datetime-local" id="exit_at" value="${esc(f.exit_at)}"></div>
-          </div>
+          <div class="field"><label for="ot_number">N° OT (orden de trabajo)</label><input type="text" id="ot_number" value="${esc(f.ot_number)}" placeholder="Ej: OT-4521" autocomplete="off"></div>
+          <div class="field"><label for="entry_at">🔧 Montaje (fecha y hora)</label><input type="datetime-local" id="entry_at" value="${esc(f.entry_at)}"></div>
+          <div class="field"><label for="start_at">▶️ Inicio del evento (fecha y hora)</label><input type="datetime-local" id="start_at" value="${esc(f.start_at)}"></div>
+          <div class="field"><label for="end_at">⏹️ Término del evento (fecha y hora)</label><input type="datetime-local" id="end_at" value="${esc(f.end_at)}"></div>
         </div>
 
         <div class="card">
           <h3><span class="step">3</span> Logística</h3>
-          <p class="muted small" style="margin:-6px 0 10px">Marca si el proveedor debe llevar y/o retirar el equipo (se usan las horas de entrada y salida).</p>
+          <p class="muted small" style="margin:-6px 0 10px">Marca si el proveedor debe llevar y/o retirar el equipo (se usan las horas de montaje y de término del evento).</p>
           <label class="toggle ${f.logistics_delivery ? 'checked' : ''}"><input type="checkbox" id="logistics_delivery" ${f.logistics_delivery ? 'checked' : ''}>
-            <span class="t"><strong>🚚 Ida – llevar el equipo</strong><small>El proveedor entrega en la dirección del evento para la entrada</small></span></label>
+            <span class="t"><strong>🚚 Ida – llevar el equipo</strong><small>El proveedor entrega en la dirección del evento para el montaje</small></span></label>
           <label class="toggle ${f.logistics_pickup ? 'checked' : ''}"><input type="checkbox" id="logistics_pickup" ${f.logistics_pickup ? 'checked' : ''}>
-            <span class="t"><strong>↩️ Vuelta – retirar el equipo</strong><small>El proveedor retira el equipo a la hora de salida</small></span></label>
+            <span class="t"><strong>↩️ Vuelta – retirar el equipo</strong><small>El proveedor retira el equipo al término del evento</small></span></label>
           <div class="field" style="margin-top:12px"><label for="notes">Observaciones</label>
             <div class="input-wrap"><textarea id="notes" rows="2" placeholder="Horarios de acceso, contacto en sitio, potencia eléctrica…">${esc(f.notes)}</textarea>${micButton('notes')}</div></div>
         </div>
@@ -680,7 +679,7 @@
       it.model = $('[data-k=model]', el).value;
       it.quantity = Number($('[data-k=quantity]', el).value) || 1;
     });
-    for (const k of ['event_name', 'address', 'needed_date', 'entry_at', 'exit_at', 'notes']) {
+    for (const k of ['event_name', 'address', 'ot_number', 'entry_at', 'start_at', 'end_at', 'notes']) {
       const el = $('#' + k);
       if (el) form[k] = el.value;
     }
@@ -772,7 +771,7 @@
       const filled = form.items.filter((i) => i.type);
       form.items = [...filled, ...p.items];
     }
-    for (const k of ['event_name', 'address', 'needed_date', 'entry_at', 'exit_at', 'notes']) if (p[k]) form[k] = p[k];
+    for (const k of ['event_name', 'address', 'ot_number', 'entry_at', 'start_at', 'end_at', 'notes']) if (p[k]) form[k] = p[k];
     if (p.logistics_delivery) form.logistics_delivery = true;
     if (p.logistics_pickup) form.logistics_pickup = true;
     for (const it of form.items) if (it.type && !types.some((t) => t.toLowerCase() === it.type.toLowerCase())) types.push(it.type);
@@ -785,8 +784,8 @@
     const dict = $('#dictation').value;
     drawNew();
     $('#dictation').value = dict;
-    const found = [p.items.length && 'equipos', p.event_name && 'evento', p.address && 'dirección', p.needed_date && 'fecha',
-      p.entry_at && 'entrada', p.exit_at && 'salida', (p.logistics_delivery || p.logistics_pickup) && 'logística'].filter(Boolean);
+    const found = [p.items.length && 'equipos', p.event_name && 'evento', p.address && 'dirección', p.ot_number && 'OT',
+      p.entry_at && 'montaje', p.start_at && 'inicio', p.end_at && 'término', (p.logistics_delivery || p.logistics_pickup) && 'logística'].filter(Boolean);
     toast(found.length ? '✓ Completado: ' + found.join(', ') + '. Revisa antes de enviar.' : 'No entendí datos. Usa palabras clave como "equipo", "modelo", "cantidad"…', !found.length);
   }
 
@@ -964,8 +963,7 @@
           <dl class="kv" style="margin-top:6px">
             <dt>Equipos</dt><dd>${q.items.map((i) => `${esc(i.quantity)}× ${esc(i.type)}${i.model ? ' – ' + esc(i.model) : ''}`).join('<br>') || '—'}</dd>
             ${q.address ? `<dt>Dirección</dt><dd>${esc(q.address)}</dd>` : ''}
-            <dt>Se necesita</dt><dd>${fmtDate(q.needed_date)}</dd>
-            ${q.entry_at || q.exit_at ? `<dt>Entrada</dt><dd>${fmtDate(q.entry_at)}</dd><dt>Salida</dt><dd>${fmtDate(q.exit_at)}</dd>` : ''}
+            ${datesHtml(q)}
             <dt>Logística</dt><dd>${log(q)}</dd>
             <dt>Enviar a</dt><dd>${q.supplier_names.map(esc).join(', ') || '—'}</dd>
           </dl>
@@ -985,7 +983,7 @@
       $('#impForm', sh)?.addEventListener('click', () => {
         const q = p.quotes[0];
         form = { ...newQuoteState(), ...q, items: q.items.map((i) => ({ ...i })), supplier_ids: new Set(q.supplier_ids),
-          entry_at: q.entry_at || '', exit_at: q.exit_at || '', needed_date: q.needed_date || '' };
+          entry_at: q.entry_at || '', start_at: q.start_at || '', end_at: q.end_at || '', ot_number: q.ot_number || '' };
         manuallyDeselected = new Set(suppliers.filter((s) => !q.supplier_ids.includes(s.id)).map((s) => s.id));
         for (const it of q.items) if (!types.some((t) => t.toLowerCase() === it.type.toLowerCase())) types.push(it.type);
         closeSheet();
@@ -1186,7 +1184,7 @@
     const awarded = quotes.filter((q) => q.status === 'adjudicada');
     const cancelled = quotes.filter((q) => q.status === 'cancelada');
     const kcard = (q) => `<a class="kcard" href="#/cotizacion/${q.id}"><b>${esc(q.code)}</b> ${esc(q.event_name || '')}
-      <small>${esc(itemsSummary(q.items))}</small><small>${q.awarded_company ? '🏆 ' + esc(q.awarded_company) : fmtDate(q.needed_date)}</small></a>`;
+      <small>${esc(itemsSummary(q.items))}</small><small>${q.awarded_company ? '🏆 ' + esc(q.awarded_company) : fmtDate(q.start_at || q.needed_date)}</small></a>`;
 
     view.innerHTML = `
       <div class="card" id="candCard"></div>
@@ -1246,7 +1244,7 @@
         <a class="list-item" href="#/cotizacion/${x.id}">
           <div class="top"><strong>${esc(x.code)} ${esc(x.event_name || '')}</strong>${badge(x.status)}</div>
           <div class="meta">${esc(itemsSummary(x.items))}</div>
-          <div class="meta">📅 ${fmtDate(x.needed_date)} · enviada ${fmtDate(x.created_at, false)} · ${x.sent_count} prov. · ${x.responded_count} resp.${x.awarded_company ? ' · 🏆 ' + esc(x.awarded_company) : ''}${x.created_by_name ? ' · 👤 ' + esc(x.created_by_name) : ''}</div>
+          <div class="meta">📅 ${fmtDate(x.start_at || x.needed_date)}${x.ot_number ? ' · OT ' + esc(x.ot_number) : ''} · enviada ${fmtDate(x.created_at, false)} · ${x.sent_count} prov. · ${x.responded_count} resp.${x.awarded_company ? ' · 🏆 ' + esc(x.awarded_company) : ''}${x.created_by_name ? ' · 👤 ' + esc(x.created_by_name) : ''}</div>
         </a>`).join('') : '<div class="empty">Sin cotizaciones</div>';
     };
     $$('#histSeg button').forEach((b) => b.addEventListener('click', () => {
@@ -1328,6 +1326,7 @@
   }
 
   // ================= STATUS (asignar) =================
+  let statusOpen = null; // quote whose detail is open in Status
   async function renderStatus() {
     setHeader('Status', true);
     const list = await api('/quotes?status=en_espera');
@@ -1336,10 +1335,34 @@
       return;
     }
     const [full, bar] = await Promise.all([Promise.all(list.map((q) => api('/quotes/' + q.id))), inboxBar()]);
-    view.innerHTML = bar + `<p class="muted small" style="margin-top:0">${full.length} en espera. ${config.inboxConfigured ? 'Las respuestas de los proveedores aparecen solas; ' : 'Registra los precios que te respondan; '}${canEdit() ? 'elige al ganador y se le enviará la aprobación y al resto un agradecimiento.' : 'tu usuario es de solo lectura.'}</p>` +
-      full.map((q) => `<div class="card" id="q${q.id}">${assignCard(q)}</div>`).join('');
-    full.forEach((q) => { bindAssign($('#q' + q.id), q, renderStatus); bindReplies($('#q' + q.id), q, renderStatus); });
+    const answered = (q) => q.suppliers.filter((s) => s.responded_at || s.status === 'respondida').length;
+    view.innerHTML = bar + `<p class="muted small" style="margin-top:0">${full.length} en espera. Toca una cotización para ver su detalle${canEdit() ? ' y asignar' : ''}.</p>
+      <div class="qgrid">${full.map((q) => `<button type="button" class="qtile ${answered(q) ? 'has' : ''}" data-q="${q.id}" aria-expanded="false" title="${esc(q.event_name || '')}">
+        <b>${esc(q.code)}</b>${answered(q) ? '<i class="dot" aria-label="con respuestas"></i>' : ''}</button>`).join('')}</div>
+      <div id="qDetail"></div>`;
+    const show = (id, scroll = true) => {
+      const q = full.find((x) => x.id === id);
+      statusOpen = q ? id : null;
+      $$('.qtile').forEach((t) => { const on = Number(t.dataset.q) === statusOpen; t.classList.toggle('on', on); t.setAttribute('aria-expanded', on); });
+      const box = $('#qDetail');
+      if (!q) { box.innerHTML = ''; return; }
+      box.innerHTML = `<div class="card" id="q${q.id}">${assignCard(q)}</div>`;
+      bindAssign($('#q' + q.id), q, renderStatus);
+      bindReplies($('#q' + q.id), q, renderStatus);
+      if (scroll) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+    $$('.qtile').forEach((t) => t.addEventListener('click', () => show(Number(t.dataset.q) === statusOpen ? null : Number(t.dataset.q))));
+    if (statusOpen) show(statusOpen, false);
     bindInboxBar(renderStatus);
+  }
+
+  // montaje / inicio / término; quotes created before these fields show their old dates
+  function datesHtml(q) {
+    if (q.start_at || q.end_at || (q.entry_at && !q.exit_at && !q.needed_date)) {
+      return `<dt>Montaje</dt><dd>${fmtDate(q.entry_at)}</dd><dt>Inicio evento</dt><dd>${fmtDate(q.start_at)}</dd><dt>Término evento</dt><dd>${fmtDate(q.end_at)}</dd>`;
+    }
+    return `<dt>Se necesita</dt><dd>${fmtDate(q.needed_date)}</dd>` +
+      (q.entry_at || q.exit_at ? `<dt>Montaje</dt><dd>${fmtDate(q.entry_at)}</dd><dt>Salida</dt><dd>${fmtDate(q.exit_at)}</dd>` : '');
   }
 
   function quoteSummary(q) {
@@ -1348,8 +1371,8 @@
       <dl class="kv">
         <dt>Equipos</dt><dd>${q.items.map((i) => `${esc(i.quantity)}× ${esc(i.type)}${i.model ? ' – ' + esc(i.model) : ''}`).join('<br>')}</dd>
         ${q.address ? `<dt>Dirección</dt><dd>${esc(q.address)}</dd>` : ''}
-        <dt>Se necesita</dt><dd>${fmtDate(q.needed_date)}</dd>
-        ${q.entry_at || q.exit_at ? `<dt>Entrada</dt><dd>${fmtDate(q.entry_at)}</dd><dt>Salida</dt><dd>${fmtDate(q.exit_at)}</dd>` : ''}
+        ${q.ot_number ? `<dt>N° OT</dt><dd><b>${esc(q.ot_number)}</b></dd>` : ''}
+        ${datesHtml(q)}
         <dt>Logística</dt><dd>${log}</dd>
         ${q.notes ? `<dt>Notas</dt><dd>${esc(q.notes)}</dd>` : ''}
         ${q.created_by_name ? `<dt>Creada por</dt><dd>${esc(q.created_by_name)}</dd>` : ''}

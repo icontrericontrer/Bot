@@ -18,7 +18,7 @@ const opts = {
 test('dictado completo', () => {
   const r = V.parseDictation(
     'Equipo pantalla LED modelo P3 outdoor cantidad cuatro, evento Feria Navidad, dirección Avenida Providencia 1234 Santiago, ' +
-    'fecha 15 de diciembre, entrada el 14 de diciembre a las 8 de la mañana, salida 16 de diciembre a las 10 de la noche, ' +
+    'OT 4521, montaje el 14 de diciembre a las 8 de la mañana, inicio del evento 15 de diciembre a las 7 de la tarde, término del evento 16 de diciembre a las 10 de la noche, ' +
     'logística ida y vuelta, proveedores Pantallas Sur y LED Vision', opts);
   assert.equal(r.items.length, 1);
   assert.equal(r.items[0].type, 'Pantalla LED');
@@ -26,9 +26,10 @@ test('dictado completo', () => {
   assert.equal(r.items[0].quantity, 4);
   assert.equal(r.event_name, 'Feria Navidad');
   assert.equal(r.address, 'Avenida Providencia 1234 Santiago');
-  assert.equal(r.needed_date, '2026-12-15');
+  assert.equal(r.ot_number, '4521');
   assert.equal(r.entry_at, '2026-12-14T08:00');
-  assert.equal(r.exit_at, '2026-12-16T22:00');
+  assert.equal(r.start_at, '2026-12-15T19:00');
+  assert.equal(r.end_at, '2026-12-16T22:00');
   assert.ok(r.logistics_delivery && r.logistics_pickup);
   assert.deepEqual([...r.supplier_ids], [1, 2]);
 });

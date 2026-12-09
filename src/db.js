@@ -90,14 +90,50 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 `);
 
+// quotes: N° OT and the three event times (montaje = entry_at, inicio = start_at, término = end_at)
+{
+  const cols = db.prepare('PRAGMA table_info(quotes)').all().map((c) => c.name);
+  for (const [c, def] of [['ot_number', 'TEXT'], ['start_at', 'TEXT'], ['end_at', 'TEXT']]) {
+    if (!cols.includes(c)) db.exec(`ALTER TABLE quotes ADD COLUMN ${c} ${def}`);
+  }
+}
+
 const DEFAULT_TYPES = [
-  'Pantalla LED', 'Audio / Sonido', 'Iluminación', 'Generador eléctrico',
+  'Pantalla LED', 'Audio', 'Video', 'Iluminación', 'Generador eléctrico',
   'Escenario / Tarima', 'Carpa', 'Mobiliario', 'Proyector', 'Truss / Estructura',
 ];
 const count = db.prepare('SELECT COUNT(*) AS n FROM equipment_types').get().n;
 if (count === 0) {
   const ins = db.prepare('INSERT OR IGNORE INTO equipment_types (name) VALUES (?)');
   for (const t of DEFAULT_TYPES) ins.run(t);
+}
+
+// One-time: "Audio" and "Video" are separate equipment families (no combined "Audio y Video" / "Audio / Sonido").
+// A supplier that had the combined family gets both; one with "Audio / Sonido" gets "Audio".
+if (!db.prepare("SELECT 1 FROM settings WHERE key = 'mig_audio_video'").get()) {
+  const isCombined = (t) => /audio/i.test(t) && /video|v[ií]deo/i.test(t);
+  const isAudioOnly = (t) => /^audio\s*(\/|y|e|&|-)?\s*sonido$/i.test(String(t).trim());
+  const all = db.prepare('SELECT name FROM equipment_types').all().map((r) => r.name);
+  const touched = all.some((t) => isCombined(t) || isAudioOnly(t));
+  if (touched) {
+    const ins = db.prepare('INSERT OR IGNORE INTO equipment_types (name) VALUES (?)');
+    ins.run('Audio');
+    if (all.some(isCombined)) ins.run('Video');
+    for (const t of all) if (isCombined(t) || isAudioOnly(t)) db.prepare('DELETE FROM equipment_types WHERE name = ?').run(t);
+    for (const s of db.prepare('SELECT id, equipment_types FROM suppliers').all()) {
+      let list;
+      try { list = JSON.parse(s.equipment_types || '[]'); } catch (_) { continue; }
+      if (!list.some((t) => isCombined(t) || isAudioOnly(t))) continue;
+      const out = [];
+      for (const t of list) {
+        if (isCombined(t)) out.push('Audio', 'Video');
+        else if (isAudioOnly(t)) out.push('Audio');
+        else out.push(t);
+      }
+      db.prepare('UPDATE suppliers SET equipment_types = ? WHERE id = ?').run(JSON.stringify([...new Set(out)]), s.id);
+    }
+  }
+  db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('mig_audio_video', '1')").run();
 }
 
 /** Run fn inside a transaction. */
