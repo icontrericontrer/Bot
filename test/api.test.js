@@ -51,7 +51,7 @@ test('flujo completo: proveedores → cotización → asignación', async () => 
   const aw = await call(`/quotes/${q.id}/award`, 'POST', { supplier_id: a.id, send_whatsapp: false });
   assert.equal(aw.status, 200);
   assert.equal(aw.data.quote.status, 'adjudicada');
-  assert.deepEqual(aw.data.results.map((x) => x.kind).sort(), ['aprobacion', 'rechazo']);
+  assert.deepEqual(aw.data.results.map((x) => x.kind).sort(), ['aprobacion', 'orden_compra', 'rechazo']);
   const byId = Object.fromEntries(aw.data.quote.suppliers.map((x) => [x.supplier_id, x.status]));
   assert.equal(byId[a.id], 'ganadora');
   assert.equal(byId[b.id], 'no_seleccionada');

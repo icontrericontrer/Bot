@@ -301,7 +301,9 @@ async function parseQuotes(buffer, { suppliers, knownTypes }) {
       if (!t) { if (cellText(r.model) || cellText(r.quantity)) errs.push(`Fila ${r._row}: falta el tipo de equipo`); continue; }
       const qn = Number(cellText(r.quantity) || 1);
       if (!Number.isFinite(qn) || qn <= 0) errs.push(`Fila ${r._row}: cantidad no válida`);
-      items.push({ type: knownTypes.find((k) => norm(k) === norm(t)) || t, model: cellText(r.model), quantity: qn > 0 ? qn : 1 });
+      const known = knownTypes.find((k) => norm(k) === norm(t));
+      // equipment not in the list goes as "Otros", keeping its name in the model
+      items.push({ type: known || 'Otros', model: known ? cellText(r.model) : [t, cellText(r.model)].filter(Boolean).join(' – '), quantity: qn > 0 ? qn : 1 });
     }
     if (!items.length) errs.push('no tiene ningún equipo');
 

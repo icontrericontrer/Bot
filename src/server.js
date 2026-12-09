@@ -12,7 +12,7 @@ if (fs.existsSync(envFile)) {
 }
 
 const express = require('express');
-const { db, tx } = require('./db');
+const { db, tx, getSetting, setSetting } = require('./db');
 const msg = require('./messaging');
 const excel = require('./excel');
 const inbox = require('./inbox');
@@ -191,6 +191,7 @@ app.get('/api/config', (req, res) => {
     driveConfigured: !!drive.driveMode(),
     mailPresets: Object.fromEntries(Object.entries(mail.PRESETS).map(([k, v]) => [k, v.label])),
     companyMailbox: process.env.SMTP_USER || '',
+    purchaseEmail: purchaseEmail(),
     emailConfigured: msg.emailConfigured(),
     whatsappConfigured: msg.whatsappConfigured(),
     inboxConfigured: inbox.inboxConfigured(),
@@ -316,6 +317,12 @@ async function createAndSendQuote(b, user) {
     .map((i) => ({ type: String(i.type || '').trim(), model: String(i.model || '').trim(), quantity: Number(i.quantity) || 1 }))
     .filter((i) => i.type);
   if (!items.length) throw bad('Agrega al menos un equipo con su tipo');
+  const known = new Map(db.prepare('SELECT name FROM equipment_types').all().map((r) => [r.name.toLowerCase(), r.name]));
+  for (const i of items) {
+    const k = known.get(i.type.toLowerCase());
+    if (k) i.type = k;
+    else { i.model = [i.type, i.model].filter(Boolean).join(' – '); i.type = 'Otros'; }
+  }
   const supplierIds = [...new Set((b.supplier_ids || []).map(Number).filter(Boolean))];
   if (!supplierIds.length) throw bad('Selecciona al menos un proveedor');
   const suppliers = supplierIds.map(getSupplier).filter(Boolean);
@@ -372,6 +379,32 @@ app.put('/api/quotes/:id/suppliers/:sid', asyncH((req, res) => {
   res.json(getQuote(q.id));
 }));
 
+// ---------- encargado de orden de compra ----------
+const purchaseEmail = () => (getSetting('po_email') ?? process.env.PO_EMAIL ?? 'ignacio@legadocondor.cl').trim();
+const appLink = (q) => {
+  const url = (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || '').replace(/\/$/, '');
+  return url ? `${url}/#/cotizacion/${q.id}` : '';
+};
+/** Once a quote is assigned, the purchase-order manager gets the data to make the purchase order. */
+async function notifyPurchaseOrder(quote, winnerId, user, finalMessage) {
+  const to = purchaseEmail();
+  if (!to) return null;
+  const s = getSupplier(winnerId);
+  const qs = { ...quote.suppliers.find((r) => r.supplier_id === winnerId), final_message: finalMessage };
+  const tpl = msg.purchaseOrderTemplate(quote, s, qs, { assignedBy: user?.name || '', appUrl: appLink(quote) });
+  const r = await msg.sendEmail(to, { ...tpl, isAlert: true });
+  db.prepare('INSERT INTO messages (quote_id, supplier_id, channel, kind, recipient, subject, status, error) VALUES (?,?,?,?,?,?,?,?)')
+    .run(quote.id, null, 'email', 'orden_compra', to, tpl.subject, r.status, r.error || null);
+  return { company: `Encargado de orden de compra (${to})`, kind: 'orden_compra', email: r };
+}
+app.get('/api/settings/purchase', (req, res) => res.json({ email: purchaseEmail() }));
+app.put('/api/settings/purchase', auth.requireAdmin, (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'Escribe un correo válido' });
+  setSetting('po_email', email);
+  res.json({ email: purchaseEmail() });
+});
+
 /** Award the quote to a supplier: approval email to the winner, thank-you email to the others. */
 app.post('/api/quotes/:id/award', asyncH(async (req, res) => {
   const q = getQuote(req.params.id);
@@ -397,6 +430,8 @@ app.post('/api/quotes/:id/award', asyncH(async (req, res) => {
     if (row.supplier_id === winnerId) results.push({ company: s.company, kind: 'aprobacion', ...(await notify(updated, s, 'aprobacion', channels, { final_message: finalMessage })) });
     else if (notifyOthers) results.push({ company: s.company, kind: 'rechazo', ...(await notify(updated, s, 'rechazo', channels)) });
   }
+  const po = await notifyPurchaseOrder(updated, winnerId, req.user, finalMessage);
+  if (po) results.push(po);
   res.json({ quote: getQuote(q.id), results });
 }));
 

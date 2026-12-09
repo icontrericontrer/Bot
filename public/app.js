@@ -410,6 +410,9 @@
     openSheet(`
       <h3>👥 Usuarios</h3>
       <p class="muted small" style="margin-top:-6px">Cualquiera puede crear su cuenta desde la pantalla de entrada; tú decides quién entra y qué tipo de usuario es.</p>
+      <div class="mail-box" style="margin-bottom:12px"><strong>📋 Encargado de orden de compra</strong>
+        <p class="small muted" style="margin:4px 0 8px">Cuando se asigna una cotización, recibe un correo con el proveedor, el valor y los datos del evento para hacer la orden de compra. Déjalo vacío para no enviar.</p>
+        <div class="resp"><input type="email" id="poEmail" value="${esc(config.purchaseEmail || '')}" placeholder="correo@empresa.cl"><button type="button" class="btn small" id="poSave">Guardar</button></div></div>
       <details class="small" style="margin-bottom:10px"><summary>¿Qué puede hacer cada tipo?</summary>
         <ul style="margin:6px 0 0;padding-left:18px">${Object.keys(ROLE).map((k) => `<li><b>${ROLE[k]}:</b> ${ROLE_HELP[k]}</li>`).join('')}</ul></details>
       ${list.map((u) => `
@@ -429,6 +432,13 @@
         </div>`).join('')}
       <div class="btn-row" style="margin-top:12px"><button class="btn" id="usrClose">Cerrar</button><button class="btn primary" id="usrAdd">+ Agregar usuario</button></div>`,
     (sh) => {
+      $('#poSave', sh).addEventListener('click', async () => {
+        try {
+          const r = await api('/settings/purchase', { method: 'PUT', body: { email: $('#poEmail', sh).value } });
+          config.purchaseEmail = r.email;
+          toast(r.email ? `✓ Las asignaciones se avisarán a ${r.email}` : 'No se avisará a nadie al asignar');
+        } catch (err) { toast(err.message, true); }
+      });
       $('#usrClose', sh).addEventListener('click', () => { closeSheet(); if (!location.hash || location.hash === '#/') renderHome(); });
       $('#usrAdd', sh).addEventListener('click', addUserSheet);
       // change the type right away for active / blocked users (pending ones take it when approved)
@@ -536,8 +546,7 @@
   function typeOptions(selected) {
     return `<option value="">Selecciona tipo de equipo…</option>` +
       types.map((t) => `<option ${t === selected ? 'selected' : ''}>${esc(t)}</option>`).join('') +
-      (selected && !types.includes(selected) ? `<option selected>${esc(selected)}</option>` : '') +
-      `<option value="__new">+ Otro tipo…</option>`;
+      (selected && !types.includes(selected) ? `<option selected>${esc(selected)}</option>` : '');
   }
 
   function matchingSuppliers() {
@@ -694,21 +703,8 @@
     formEl.addEventListener('change', (e) => {
       const t = e.target;
       if (t.dataset.k === 'type') {
-        if (t.value === '__new') {
-          const name = prompt('Nombre del nuevo tipo de equipo:');
-          if (name && name.trim()) {
-            const clean = name.trim();
-            api('/equipment-types', { method: 'POST', body: { name: clean } }).catch(() => {});
-            if (!types.includes(clean)) types.push(clean);
-            readForm();
-            form.items[Number(t.closest('.item').dataset.i)].type = clean;
-            drawNew();
-            return;
-          }
-          t.value = form.items[Number(t.closest('.item').dataset.i)].type;
-          return;
-        }
         readForm();
+        if (t.value === 'Otros') toast('Escribe en "Modelo" qué equipo es');
         drawSupplierPicker();
       }
       if (t.type === 'checkbox' && t.closest('.toggle')) {
@@ -774,7 +770,6 @@
     for (const k of ['event_name', 'address', 'ot_number', 'entry_at', 'start_at', 'end_at', 'notes']) if (p[k]) form[k] = p[k];
     if (p.logistics_delivery) form.logistics_delivery = true;
     if (p.logistics_pickup) form.logistics_pickup = true;
-    for (const it of form.items) if (it.type && !types.some((t) => t.toLowerCase() === it.type.toLowerCase())) types.push(it.type);
     // supplier selection from dictation
     if (Array.isArray(p.supplier_ids) && p.supplier_ids.length) {
       const chosen = new Set(p.supplier_ids);
@@ -807,7 +802,7 @@
         <ul class="result-list">${results.map((r) => {
           const wa = waLinks[quote.id + ':' + r.company];
           return `
-          <li><strong>${esc(r.company)}</strong>${r.kind ? ` <span class="muted small">(${r.kind === 'aprobacion' ? 'aprobación' : r.kind === 'rechazo' ? 'agradecimiento' : r.kind})</span>` : ''}
+          <li><strong>${esc(r.company)}</strong>${r.kind ? ` <span class="muted small">(${r.kind === 'aprobacion' ? 'aprobación' : r.kind === 'rechazo' ? 'agradecimiento' : r.kind === 'orden_compra' ? 'para hacer la orden de compra' : r.kind})</span>` : ''}
             <div class="small" style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">
               ${r.email ? `✉️ ${badge(r.email.status)}` : ''}
               ${r.whatsapp ? `💬 ${r.whatsapp.status === 'simulado' && wa ? `<a class="btn ok small" target="_blank" rel="noopener" href="${esc(wa)}">Enviar por WhatsApp</a>` : badge(r.whatsapp.status)}` : ''}
@@ -985,7 +980,6 @@
         form = { ...newQuoteState(), ...q, items: q.items.map((i) => ({ ...i })), supplier_ids: new Set(q.supplier_ids),
           entry_at: q.entry_at || '', start_at: q.start_at || '', end_at: q.end_at || '', ot_number: q.ot_number || '' };
         manuallyDeselected = new Set(suppliers.filter((s) => !q.supplier_ids.includes(s.id)).map((s) => s.id));
-        for (const it of q.items) if (!types.some((t) => t.toLowerCase() === it.type.toLowerCase())) types.push(it.type);
         closeSheet();
         drawNew();
         toast('Formulario completado desde el Excel. Revisa y envía.');
@@ -1338,7 +1332,10 @@
     const answered = (q) => q.suppliers.filter((s) => s.responded_at || s.status === 'respondida').length;
     view.innerHTML = bar + `<p class="muted small" style="margin-top:0">${full.length} en espera. Toca una cotización para ver su detalle${canEdit() ? ' y asignar' : ''}.</p>
       <div class="qgrid">${full.map((q) => `<button type="button" class="qtile ${answered(q) ? 'has' : ''}" data-q="${q.id}" aria-expanded="false" title="${esc(q.event_name || '')}">
-        <b>${esc(q.code)}</b>${answered(q) ? '<i class="dot" aria-label="con respuestas"></i>' : ''}</button>`).join('')}</div>
+        <b>${esc(q.code)}</b>${answered(q) ? '<i class="dot" aria-label="con respuestas"></i>' : ''}
+        <span class="ev">${esc(q.event_name || 'Sin nombre')}</span>
+        <small>📅 ${q.start_at || q.needed_date ? esc(fmtDate(q.start_at || q.needed_date)) : 'sin fecha'}</small>
+        <small>OT ${q.ot_number ? esc(q.ot_number) : '—'}</small></button>`).join('')}</div>
       <div id="qDetail"></div>`;
     const show = (id, scroll = true) => {
       const q = full.find((x) => x.id === id);
@@ -1543,6 +1540,7 @@
         <div class="mail-preview"><div class="mp-head" id="awHead"></div><iframe id="awFrame" title="Vista previa del correo"></iframe></div>
         <ul class="result-list" style="margin-top:10px">
           ${others.length ? `<li>${notifyOthers ? '✉️' : '🔕'} ${others.map((o) => esc(o.company)).join(', ')} ${notifyOthers ? 'recibirán el email de agradecimiento ("se ha decidido no avanzar con esta propuesta").' : 'no serán notificados.'}</li>` : ''}
+          ${config.purchaseEmail ? `<li>📋 El encargado de orden de compra (<b>${esc(config.purchaseEmail)}</b>) recibirá los datos para hacer la orden de compra.</li>` : ''}
         </ul>
         <label class="toggle"><input type="checkbox" id="awWa"><span class="t"><strong>También por WhatsApp</strong><small>${config.whatsappConfigured ? 'Vía WhatsApp Business' : 'Te daré los botones para enviarlo'}</small></span></label>
         <div class="btn-row"><button class="btn" id="awNo">Volver</button><button class="btn ok" id="awYes">✅ Aceptar y enviar</button></div>`,
@@ -1592,7 +1590,7 @@
     setHeader('Cotización', true);
     const q = await api('/quotes/' + id);
     setHeader(q.code, true);
-    const KIND = { solicitud: 'Solicitud', aprobacion: 'Aprobación', rechazo: 'Agradecimiento', cancelacion: 'Cancelación' };
+    const KIND = { solicitud: 'Solicitud', aprobacion: 'Aprobación', rechazo: 'Agradecimiento', cancelacion: 'Cancelación', orden_compra: 'Orden de compra' };
     view.innerHTML = `
       <div class="card" id="detailCard">${assignCard(q)}</div>
       <div class="card msg-log">

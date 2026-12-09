@@ -29,6 +29,18 @@ test('aprobación solo al ganador y agradecimiento solo a los demás (sin copias
   assert.deepEqual(approval.flatMap(all), ['ganador@prov.cl']);
   // MAIL_BCC is the winner's address here: it must NOT get the thank-you email as a hidden copy
   assert.deepEqual(thanks.flatMap(all), ['perdedor@prov.cl']);
+  // the purchase-order manager gets the data of the assignment
+  const po = sent.filter((m) => /orden de compra/i.test(m.subject));
+  assert.equal(po.length, 1);
+  assert.equal(po[0].to, 'ignacio@legadocondor.cl');
+  assert.match(po[0].subject, /COT-0001 – Ganador/);
+  assert.match(po[0].text, /Proveedor: Ganador/);
+  // it can be changed (or emptied) by the administrator
+  await fetch(base + '/settings/purchase', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'compras@rla.cl' }) });
+  assert.equal((await call('/settings/purchase')).email, 'compras@rla.cl');
+  // equipment that is not in the list goes as "Otros"
+  const q2 = (await call('/quotes', 'POST', { items: [{ type: 'Drone con cámara', model: '4K', quantity: 1 }], supplier_ids: [a.id], send_whatsapp: false })).quote;
+  assert.deepEqual(q2.items[0], { type: 'Otros', model: 'Drone con cámara – 4K', quantity: 1 });
   server.close();
   delete process.env.MAIL_BCC;
   for (const k of ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASS']) delete process.env[k];

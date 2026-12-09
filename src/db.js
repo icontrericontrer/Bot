@@ -136,6 +136,9 @@ if (!db.prepare("SELECT 1 FROM settings WHERE key = 'mig_audio_video'").get()) {
   db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('mig_audio_video', '1')").run();
 }
 
+// equipment that is not in the list goes as "Otros" (the quote form can't create new types)
+db.prepare("INSERT OR IGNORE INTO equipment_types (name) VALUES ('Otros')").run();
+
 /** Run fn inside a transaction. */
 function tx(fn) {
   db.exec('BEGIN');

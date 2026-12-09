@@ -196,8 +196,10 @@
       if (exact) return exact;
       const partial = knownTypes.find((t) => s.includes(norm(t)) || norm(t).includes(s))
         || knownTypes.find((t) => norm(t).split(/[\s/]+/).some((w) => w.length > 3 && s.includes(w)));
-      return partial || cap(seg);
+      return partial || (knownTypes.some((t) => norm(t) === 'otros') ? 'Otros' : cap(seg));
     };
+    // "Otros": keep what was said as the model
+    const setType = (it, seg) => { it.type = matchType(seg); if (it.type === 'Otros' && !it.model) it.model = cap(seg); };
     const dt = (seg) => {
       const r = parseDateTime(seg, now);
       return r.date ? r.date + 'T' + (r.time || '09:00') : null;
@@ -215,8 +217,8 @@
           const q = seg.match(/^(\S+)\s+(.+)/);
           if (q && (/^\d+$/.test(q[1]) || NUMBERS[norm(q[1])] !== undefined)) {
             it.quantity = parseNumber(q[1]);
-            it.type = matchType(q[2]);
-          } else it.type = matchType(seg);
+            setType(it, q[2]);
+          } else setType(it, seg);
           break;
         }
         case 'model': if (seg) curItem().model = seg; break;
@@ -247,7 +249,7 @@
 
     if (!out.items.length && lead) {
       const q = lead.match(/^(\S+)\s+(.+)/);
-      if (q && (/^\d+$/.test(q[1]) || NUMBERS[norm(q[1])] !== undefined)) out.items.push({ type: matchType(q[2]), model: '', quantity: parseNumber(q[1]) });
+      if (q && (/^\d+$/.test(q[1]) || NUMBERS[norm(q[1])] !== undefined)) { const it = { type: '', model: '', quantity: parseNumber(q[1]) }; setType(it, q[2]); out.items.push(it); }
     }
     out.items = out.items.filter((i) => i.type);
     return out;

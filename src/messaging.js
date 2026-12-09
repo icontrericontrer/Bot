@@ -195,6 +195,44 @@ ${signature(quote)}`);
   return { subject, html, text };
 }
 
+/** To the person in charge of purchase orders, once a quote is assigned. */
+function purchaseOrderTemplate(quote, supplier, qs, { assignedBy = '', appUrl = '' } = {}) {
+  const subject = `Generar orden de compra: ${quote.code}${quote.ot_number ? ' · OT ' + quote.ot_number : ''} – ${supplier.company}`;
+  const items = itemsFor(quote, supplier);
+  const supRows = [
+    ['Proveedor', supplier.company], ['Contacto', supplier.contact], ['Email', supplier.email],
+    ['Teléfono', supplier.phone || supplier.whatsapp], ['Valor acordado', qs?.price || '(sin valor registrado)'],
+  ].filter(([, v]) => v);
+  const who = [
+    quote.created_by_name && ['Cotización creada por', quote.created_by_name],
+    assignedBy && ['Asignada por', assignedBy],
+  ].filter(Boolean);
+  const table = (rows) => `<table style="width:100%;border-collapse:collapse">${rows
+    .map(([k, v]) => `<tr><td style="padding:6px 8px 6px 0;color:#52606d;vertical-align:top;white-space:nowrap">${esc(k)}</td><td style="padding:6px 0"><strong>${esc(v)}</strong></td></tr>`).join('')}</table>`;
+  const html = layout(subject, `
+<p>Hola,</p>
+<p>La cotización <strong>${esc(quote.code)}</strong>${quote.event_name ? ` (${esc(quote.event_name)})` : ''} fue <strong>asignada a ${esc(supplier.company)}</strong>. Por favor generar la <strong>orden de compra</strong>.</p>
+<h3 style="font-size:15px;margin:18px 0 6px">Proveedor</h3>
+${table(supRows)}
+${qs?.final_message ? `<p style="margin-top:10px"><em>Mensaje enviado al proveedor:</em> ${esc(qs.final_message).replace(/\n/g, '<br>')}</p>` : ''}
+<h3 style="font-size:15px;margin:18px 0 6px">Equipos</h3>
+<ul>${items.map((i) => `<li>${esc(i.quantity)} x ${esc(i.type)}${i.model ? ' – ' + esc(i.model) : ''}</li>`).join('')}</ul>
+<h3 style="font-size:15px;margin:18px 0 6px">Evento</h3>
+${table([...detailRows(quote), ...who])}
+${appUrl ? `<p style="margin-top:16px"><a href="${esc(appUrl)}" style="color:#e30613;font-weight:bold">Ver la cotización en la app</a></p>` : ''}
+<p style="color:#7b8794;font-size:12px;margin-top:20px">Correo automático del Cotizador RLA SAV.</p>`);
+  const text = [
+    'Hola,', '',
+    `La cotización ${quote.code}${quote.event_name ? ` (${quote.event_name})` : ''} fue asignada a ${supplier.company}. Por favor generar la orden de compra.`, '',
+    'PROVEEDOR', ...supRows.map(([k, v]) => `${k}: ${v}`),
+    qs?.final_message ? `Mensaje enviado al proveedor: ${qs.final_message}` : '', '',
+    'EQUIPOS', ...items.map((i) => `• ${i.quantity} x ${i.type}${i.model ? ' – ' + i.model : ''}`), '',
+    'EVENTO', ...[...detailRows(quote), ...who].map(([k, v]) => `${k}: ${v}`),
+    appUrl ? `\nVer en la app: ${appUrl}` : '',
+  ].join('\n');
+  return { subject, html, text };
+}
+
 const TEMPLATES = {
   solicitud: requestTemplate,
   aprobacion: approvalTemplate,
@@ -286,6 +324,7 @@ async function sendWhatsapp(phone, text) {
 }
 
 module.exports = {
+  purchaseOrderTemplate,
   TEMPLATES,
   sendEmail,
   sendWhatsapp,
